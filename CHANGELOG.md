@@ -34,6 +34,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- kube-prometheus-stack chart pin moves from 93.6.1 to 93.9.0, with
+  kube-state-metrics chart 9.1.0. The operator, CRDs, images and deployer role
+  are unchanged; the rendered objects differ only in their chart version labels
+  ([#189](https://github.com/jaegertracing/jaeger-demo/pull/189),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - The OTel demo keeps Jaeger trace indices for 7 days instead of 30, so the
   daily indices fit under the OpenSearch disk watermarks and trace ingestion
   is not blocked when the volume fills

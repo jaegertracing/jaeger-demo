@@ -34,6 +34,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the reviewed kube-prometheus-stack 93.9.0 chart
+  bump applied with the schedule paused
+  ([#192](https://github.com/jaegertracing/jaeger-demo/pull/192),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - kube-prometheus-stack chart pin moves from 93.6.1 to 93.9.0, with
   kube-state-metrics chart 9.1.0. The operator, CRDs, images and deployer role
   are unchanged; the rendered objects differ only in their chart version labels

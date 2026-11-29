@@ -27,7 +27,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - `CONTRIBUTING.md` says pull requests merge as one squash commit, so PR titles
   follow the commit-title rule and an edited squash message keeps every
   `Signed-off-by` line
-  ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),
+  ([#183](https://github.com/jaegertracing/jaeger-demo/pull/183),
   fixes [#182](https://github.com/jaegertracing/jaeger-demo/issues/182)).
 - The **Rendered resource changes** job now renders the head from the chart archives
   that `scripts/demo/chart_archives.py state` verified against the lock, and fails

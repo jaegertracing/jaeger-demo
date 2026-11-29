@@ -34,6 +34,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The OTel demo's trace generator runs on the `python:3.15.1-slim` image
+  instead of `python:3.11.18-slim`, pinned by digest, so the next deployment
+  replaces its Pod
+  ([#178](https://github.com/jaegertracing/jaeger-demo/pull/178)).
 - The OTel demo's fallback HotROD image moves from 1.72.0 to the v2 release
   2.23.0. Deployments still take HotROD from the upstream snapshot; this pin
   applies only to a scripts run with no image tag

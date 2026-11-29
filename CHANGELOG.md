@@ -29,7 +29,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   trace ingestion, and when the volume's metrics are missing. Other alerts
   still go nowhere. The alerts need the `alertmanager-slack-webhook` Secret,
   which an administrator creates once
-  (fixes [#190](https://github.com/jaegertracing/jaeger-demo/issues/190)).
+  ([#191](https://github.com/jaegertracing/jaeger-demo/pull/191),
+  fixes [#190](https://github.com/jaegertracing/jaeger-demo/issues/190)).
 
 ### Changed
 

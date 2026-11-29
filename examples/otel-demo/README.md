@@ -238,7 +238,7 @@ Jaeger writes one OpenSearch index per day, and OpenSearch has no TTL. The
 `esIndexCleaner` block in `jaeger-values.yaml` enables the Jaeger chart's
 CronJob, which runs `jaeger-es-index-cleaner` daily and deletes
 `jaeger-main-jaeger-{span,service,dependencies,sampling}-<date>` indices older
-than 30 days. The `jaeger-archive-*` indices are not touched. The cleaner's
+than 7 days. The `jaeger-archive-*` indices are not touched. The cleaner's
 `index-prefix` must be `jaeger-main`, the same `index_prefix` in
 `jaeger-config.yaml`. The pinned 2.23.0 cleaner appends a dash and then
 matches `<prefix>jaeger-{span,service,dependencies,sampling}-<date>`.
@@ -247,12 +247,72 @@ matches `<prefix>jaeger-{span,service,dependencies,sampling}-<date>`.
 Without retention the data volume eventually passes the OpenSearch flood-stage
 watermark (95% disk), which makes the indices read-only and stops trace
 ingestion while every pod still reports `Running`. To size retention, keep
-`numberOfDays` times the daily index size well under the volume.
+`numberOfDays` plus one times the daily index size under the 85% low watermark
+of the volume: the cleaner runs once a day, on the chart's `55 23 * * *`
+schedule, and the current day's index is still growing. Read the daily index
+sizes with
+`curl -s 'localhost:9200/_cat/indices/jaeger-main-*?h=index,store.size&s=index'`
+in the `opensearch` container, and recheck them after a chart or load generator
+change ([#187](https://github.com/jaegertracing/jaeger-demo/issues/187)).
 
 The Jaeger deployment uses `jaeger-config.yaml` to configure the Jaeger v2
 `jaeger_storage` extension against the in-cluster OpenSearch service. The Helm
 chart storage type is set to `elasticsearch` for compatibility with the chart's
 persistent-storage wiring, while the Jaeger runtime config points at OpenSearch.
+
+### OpenSearch disk alerts
+
+The monitoring release (`examples/oci/monitoring-values.yaml`) alerts on the
+OpenSearch data volume before the watermarks block trace ingestion
+([#190](https://github.com/jaegertracing/jaeger-demo/issues/190)). Prometheus
+reads the kubelet's volume metrics for the `opensearch` namespace and measures
+use as OpenSearch does, one minus available bytes over capacity:
+
+| Alert | Fires | Severity |
+| --- | --- | --- |
+| `OpenSearchDataVolumeFillingUp` | Above 80% for 15 minutes, before the 85% low watermark | warning |
+| `OpenSearchDataVolumeHighWatermark` | Above 90% for 5 minutes, at the high watermark | critical |
+| `OpenSearchDataVolumeStatsMissing` | No volume metrics for the namespace for 1 hour | warning |
+
+The third alert fires when the other two cannot. The watermarks are OpenSearch's
+defaults; `opensearch-values.yaml` does not change them, and the monitoring test
+fails if it starts to.
+
+Alertmanager posts these alerts, and resolutions, to `#jaeger-operations`. It
+routes only alerts labelled `notify: slack` there; every other alert, Watchdog
+included, stays on the chart's `null` receiver. The webhook is the one the
+workflows use as `SLACK_WEBHOOK_URL`. Alertmanager reads it from the key `url`
+of the Secret `alertmanager-slack-webhook` in `default`, which the chart does
+not render, so the URL is not in the repository or the Helm release. An
+administrator creates the Secret once, with the webhook URL from the Slack app
+configuration (GitHub does not return a secret's value). `read -rs` takes the
+pasted URL without echoing it, and `printf` passes it on stdin without a
+trailing newline and without putting it in a process argument:
+
+```bash
+read -rs SLACK_WEBHOOK_URL
+```
+
+```bash
+printf '%s' "$SLACK_WEBHOOK_URL" | kubectl -n default create secret generic alertmanager-slack-webhook --from-file=url=/dev/stdin && unset SLACK_WEBHOOK_URL
+```
+
+The Secret is mounted as an optional volume,
+so Alertmanager starts without it, and each Slack notification fails and is
+logged until it exists. Kubernetes refreshes the mounted file after the Secret
+changes, so rotating the webhook needs no restart.
+
+When an alert fires:
+
+1. Read the daily index sizes (see [index retention](#index-retention)) and
+   compare `numberOfDays` plus one day against the 85% low watermark.
+2. If a chart or load generator change raised the daily size, reduce
+   retention or the load in a reviewed change. The cleaner runs at 23:55 UTC.
+3. If the volume reached 95% and ingestion stopped, OpenSearch lifts the
+   read-only block on its own once use falls below the 90% high watermark.
+   To free space before the cleaner runs, use the approved
+   [trace data reset](#trace-data-reset) or
+   [volume expansion](#opensearch-volume-expansion).
 
 ## Clean-up
 

@@ -27,6 +27,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - `docs/MIGRATION.md` records the first digest-mode apply that changed no
   release ([#184](https://github.com/jaegertracing/jaeger-demo/pull/184),
   refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+- `CONTRIBUTING.md` says pull requests merge as one squash commit, so PR titles
+  follow the commit-title rule and an edited squash message keeps every
+  `Signed-off-by` line
+  ([#183](https://github.com/jaegertracing/jaeger-demo/pull/183),
+  fixes [#182](https://github.com/jaegertracing/jaeger-demo/issues/182)).
+- `docs/MIGRATION.md` records that the Renovate app covers this repository: it
+  opened the Dependency Dashboard and its first pull requests on November 29
+  ([#181](https://github.com/jaegertracing/jaeger-demo/pull/181),
+  fixes [#40](https://github.com/jaegertracing/jaeger-demo/issues/40)).
 - The **Rendered resource changes** job now renders the head from the chart archives
   that `scripts/demo/chart_archives.py state` verified against the lock, and fails
   when they do not verify. A base with a Helmfile is verified the same way, and

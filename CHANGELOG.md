@@ -37,6 +37,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - The OCI demo's trace generator runs on the `python:3.15.1` image instead of
   `python:3.11.18`, pinned by digest, so the next deployment replaces its Pod
   ([#177](https://github.com/jaegertracing/jaeger-demo/pull/177)).
+- kube-prometheus-stack chart pin moves from 93.6.1 to 93.9.0, with
+  kube-state-metrics chart 9.1.0. The operator, CRDs, images and deployer role
+  are unchanged; the rendered objects differ only in their chart version labels
+  ([#189](https://github.com/jaegertracing/jaeger-demo/pull/189),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - The OTel demo's fallback HotROD image moves from 1.72.0 to the v2 release
   2.23.0. Deployments still take HotROD from the upstream snapshot; this pin
   applies only to a scripts run with no image tag

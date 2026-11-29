@@ -452,8 +452,13 @@ maintenance preserves storage:
 - **Volume expansion** is the manual
   [Expand OTel Demo OpenSearch Volume](../examples/otel-demo/README.md#opensearch-volume-expansion)
   workflow, approved by a `demo-apply` reviewer.
-- **Index retention** removes Jaeger indices older than 30 days
+- **Index retention** removes Jaeger indices older than 7 days
   ([index retention](../examples/otel-demo/README.md#index-retention)).
+- **Disk alerts** post to `#jaeger-operations` when the data volume passes 80%
+  and 90%, before OpenSearch's flood-stage watermark blocks ingestion at 95%,
+  and when its volume metrics are missing. They need the
+  `alertmanager-slack-webhook` Secret, which an administrator creates once
+  ([OpenSearch disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts)).
 
 The one destructive operation is the manual [trace reset](#reset-the-trace-data)
 below. It deletes trace indices and keeps the data volume. No workflow identity
@@ -466,7 +471,7 @@ maintainer approval, and have an administrator perform it outside the workflows.
 **Reset OTel Demo OpenSearch Trace Data**
 ([ci-opensearch-reset.yml](../.github/workflows/ci-opensearch-reset.yml)) deletes
 the stored Jaeger traces of the OTel demo and nothing else. Use it when the trace
-indices are unusable or fill the volume and the 30-day retention cannot be waited
+indices are unusable or fill the volume and the 7-day retention cannot be waited
 for. It is never part of a deployment. It runs only from a manual dispatch on
 `main`, waits for a `demo-apply` reviewer every time, and shares the writers'
 concurrency group.

@@ -22,8 +22,35 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ## 2026-11-29
 
+### Added
+
+- Alertmanager posts to `#jaeger-operations` when the OTel demo's OpenSearch
+  data volume passes 80% and 90%, before the 95% flood-stage watermark stops
+  trace ingestion, and when the volume's metrics are missing. Other alerts
+  still go nowhere. The alerts need the `alertmanager-slack-webhook` Secret,
+  which an administrator creates once
+  ([#191](https://github.com/jaegertracing/jaeger-demo/pull/191),
+  fixes [#190](https://github.com/jaegertracing/jaeger-demo/issues/190)).
+
 ### Changed
 
+- The OCI demo's fallback HotROD image moves from 1.72.0 to the v2 release
+  2.23.0, pinned by digest. Deployments still take HotROD from the upstream
+  snapshot; this pin applies only to a scripts run with no image tag
+  ([#185](https://github.com/jaegertracing/jaeger-demo/pull/185)).
+- The OTel demo keeps Jaeger trace indices for 7 days instead of 30, so the
+  daily indices fit under the OpenSearch disk watermarks and trace ingestion
+  is not blocked when the volume fills
+  ([#188](https://github.com/jaegertracing/jaeger-demo/pull/188),
+  fixes [#187](https://github.com/jaegertracing/jaeger-demo/issues/187)).
+- `docs/MIGRATION.md` records the first digest-mode apply that changed no
+  release ([#184](https://github.com/jaegertracing/jaeger-demo/pull/184),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+- `CONTRIBUTING.md` says pull requests merge as one squash commit, so PR titles
+  follow the commit-title rule and an edited squash message keeps every
+  `Signed-off-by` line
+  ([#183](https://github.com/jaegertracing/jaeger-demo/pull/183),
+  fixes [#182](https://github.com/jaegertracing/jaeger-demo/issues/182)).
 - `docs/MIGRATION.md` records that the Renovate app covers this repository: it
   opened the Dependency Dashboard and its first pull requests on November 29
   ([#181](https://github.com/jaegertracing/jaeger-demo/pull/181),

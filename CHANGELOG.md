@@ -24,6 +24,9 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the first digest-mode apply that changed no
+  release ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - The **Rendered resource changes** job now renders the head from the chart archives
   that `scripts/demo/chart_archives.py state` verified against the lock, and fails
   when they do not verify. A base with a Helmfile is verified the same way, and

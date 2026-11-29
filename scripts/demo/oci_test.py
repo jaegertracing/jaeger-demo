@@ -447,7 +447,12 @@ elif command == "curl":
         self.assertEqual(0.90, float(alerts["OpenSearchDataVolumeHighWatermark"]["expr"].rsplit(">", 1)[1]))
         missing = alerts["OpenSearchDataVolumeStatsMissing"]
         self.assertEqual(f"absent(kubelet_volume_stats_capacity_bytes{selector})", missing["expr"])
-        self.assertEqual("slack", missing["labels"]["notify"])
+        self.assertEqual({"severity": "warning", "notify": "slack"}, missing["labels"])
+        # The documented delays: long enough to skip a brief spike, short enough that the warning
+        # still lands before the 85% low watermark at the November 29 growth of about 0.4% an hour.
+        self.assertEqual({"OpenSearchDataVolumeFillingUp": "15m", "OpenSearchDataVolumeHighWatermark": "5m",
+                          "OpenSearchDataVolumeStatsMissing": "1h"},
+                         {name: entry.get("for") for name, entry in alerts.items()})
 
         secret, = (obj for obj in objects if obj["kind"] == "Secret"
                    and obj["metadata"]["name"] == "alertmanager-prometheus-kube-prometheus-alertmanager")

@@ -26,7 +26,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 - `docs/MIGRATION.md` records that the Renovate app covers this repository: it
   opened the Dependency Dashboard and its first pull requests on November 29
-  ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),
+  ([#181](https://github.com/jaegertracing/jaeger-demo/pull/181),
   fixes [#40](https://github.com/jaegertracing/jaeger-demo/issues/40)).
 - The **Rendered resource changes** job now renders the head from the chart archives
   that `scripts/demo/chart_archives.py state` verified against the lock, and fails

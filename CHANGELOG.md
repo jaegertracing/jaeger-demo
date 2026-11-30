@@ -54,7 +54,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   The scripts engine (`scripts/demo/deploy.py`) runs only as a manual dispatch or
   from a shell, deploys the stack and scope the run names, and refuses a
   scheduled run. It stays the fallback after de-adoption
-  (fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
+  ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
+  fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
 - The trace generators are no longer restarted on every deployment. Each
   generator Deployment commits the SHA-256 of its `trace-script` ConfigMap data
@@ -126,7 +127,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   `default/jaeger-demo-deployment-revisions` ConfigMap, and the `fingerprints`
   field leaves the deploy record. The ConfigMap itself stays in the cluster
   until its separately approved retirement; do not delete it
-  (fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
+  ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
+  fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
 ## 2026-11-29
 

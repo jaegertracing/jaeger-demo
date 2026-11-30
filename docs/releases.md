@@ -1375,6 +1375,7 @@ running ([#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
 After changing a generator script or its `requirements.txt`, print the new values
 and commit them in the two manifests:
 
+<!-- not-rehearsed: prints values from the checkout and reads no cluster; companion_test.py checks them -->
 ```bash
 python3 scripts/demo/companion_values.py checksums
 ```

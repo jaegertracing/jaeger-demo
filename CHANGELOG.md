@@ -49,6 +49,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- Both trace generator Deployments name their image `docker.io/library/python`
+  instead of the short name `python`, with the same tag and digest. The OKE 1.37
+  node refuses short image names, and a test now requires every image in the
+  supplemental manifests to name its registry
+  (refs [#224](https://github.com/jaegertracing/jaeger-demo/issues/224)).
+
 - `docs/MIGRATION.md` ticks the last open exit criteria of phases 1 and 2, each
   with the evidence it rests on and what is not recorded
   ([#213](https://github.com/jaegertracing/jaeger-demo/pull/213),

@@ -447,6 +447,13 @@ What a failed run leaves behind:
   nothing. The credential lacks part of `ops/rbac/deployer.yaml`; an
   administrator applies the role and reruns `check`
   ([deployer access](deployer-access.md)).
+- An OTel Jaeger component that stops with `Upgrade requires deployment
+  jaeger/jaeger-hotrod to belong to Helm release jaeger/jaeger` changed nothing
+  in the release. The script no longer deletes that Deployment so that Helm can
+  recreate it; it upgrades HotROD in place and refuses a Deployment the release
+  does not own. Read the object's `app.kubernetes.io/managed-by` label and
+  `meta.helm.sh/release-name` and `release-namespace` annotations, find out what
+  created it, and repair the ownership under review before a rerun.
 - A re-run of a scheduled run deploys only at the current `main` commit. After a
   later merge, wait for the next scheduled run or dispatch manually.
 

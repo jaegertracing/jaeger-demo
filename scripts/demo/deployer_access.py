@@ -54,7 +54,8 @@ ROLE_REFS = {
 # namespaces, which hold an application release and a demo-resources companion each. The
 # objects themselves come from the inventory, which chart_objects.py keeps equal to both
 # renders, with the verbs of APPLY_METHODS. Upgrades pass no --server-side flag; only the
-# first companion install does.
+# first companion install does. A companion upgrade adds --force-conflicts (#222), which is
+# the same apply patch with its force parameter set and asks for no further verb.
 # Both identities run every row but the first companion install: the scheduled one once
 # DEMO_DEPLOY_ENGINE=helmfile. The deploy driver (#73) refuses a companion install on a
 # schedule, so that row is the manual identity's only.

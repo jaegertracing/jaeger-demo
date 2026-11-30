@@ -110,7 +110,9 @@ What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.15:
   object, also as `create`. `APPLY_METHODS` in `deployer_access.py` records this,
   and the object verbs cover both methods: get and patch on every object, and
   create in the release namespaces. Only the first companion install passes
-  `--server-side=true`, from `install_args()`. Helm writes its release records with
+  `--server-side=true`, from `install_args()`. A companion upgrade adds
+  `--force-conflicts` ([#222](https://github.com/jaegertracing/jaeger-demo/issues/222)): that is the same apply patch with its `force`
+  parameter set, and it needs no further verb. Helm writes its release records with
   plain create, update and delete; it never patches them.
 - **First companion install.** Besides the records, Helm reads each object it
   would create, to refuse one that exists without this release's ownership, then

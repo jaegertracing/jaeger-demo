@@ -15,7 +15,8 @@ and an incompatible image fails before the first write. Adoption is shown to be 
 ownership: a changed generator pod template refuses a first companion install, and a changed
 application value refuses a live-mode apply. A live-mode pass then reads the images of fixture
 Jaeger and HotROD Deployments and runs the production rollout, running image, storage and
-Certificate checks.
+Certificate checks. Last, a changed field of an adopted object that kubectl still owns fails an
+unforced upgrade and leaves the release failed, and the engine's own retry recovers it (#222).
 """
 
 import argparse
@@ -630,6 +631,47 @@ def exercise(cfg, context):
         else:
             raise AssertionError(f"An {state} Certificate passed")
 
+    # 7. A field of an adopted object that kubectl still owns (#222). The seed above is a client-side
+    # kubectl apply, as the deploy scripts' was, so the field manager kubectl-client-side-apply owns
+    # each field of the generator Deployment, and the companion release is stored with server-side
+    # apply. Changing such a field is a conflict unless it is forced. Without the flag the upgrade
+    # fails and leaves the release failed, which stopped every production run. The engine retries a
+    # failed release with sync and its companion flags, which recovers it, and Helm owns the field.
+    row = {"id": "default/demo-resources", "kind": "companion"}
+    changed = companion_values.source_values()
+    generator, = [obj for obj in changed["companions"]["default"]["objects"]
+                  if obj["kind"] == "Deployment" and obj["metadata"]["name"] == "trace-generator"]
+    assert generator["spec"]["replicas"] == 1, generator["spec"]
+    generator["spec"]["replicas"] = 2
+    changed_values = work / "changed-companions.json"
+    changed_values.write_text(json.dumps(changed))
+
+    def replicas():
+        """The generator's replica count and the field managers that own it, read by the administrator."""
+        live = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "deployment", "trace-generator",
+                                                         "--show-managed-fields", "-o", "json"]))
+        return live["spec"]["replicas"], sorted(entry["manager"] for entry in live["metadata"]["managedFields"]
+                                               if "f:replicas" in (entry.get("fieldsV1") or {}).get("f:spec", {}))
+
+    count, managers = replicas()
+    assert count == 1 and "kubectl-client-side-apply" in managers, (count, managers)
+    revision, status = revisions()["default/demo-resources"]
+    assert status == "deployed", status
+    unforced = helmfile_deploy.release_command(root, row, "apply", changed_values, changed_values)
+    unforced += helmfile_deploy.flags("application")
+    assert not [arg for arg in unforced if "force-conflicts" in str(arg)]
+    result = subprocess.run([str(arg) for arg in unforced], cwd=root, capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, "An unforced companion upgrade changed a field that kubectl owns"
+    assert "conflict" in output and "kubectl-client-side-apply" in output and ".spec.replicas" in output, output[-2000:]
+    assert revisions()["default/demo-resources"] == (revision + 1, "failed") and replicas()[0] == 1
+    forced = helmfile_deploy.helmfile_command(root, row, release_phases.METHODS["failed"], changed_values, changed_values)
+    assert forced[forced.index("--skip-deps") + 1] == "sync" and [arg for arg in forced if "--force-conflicts" in str(arg)]
+    subprocess.run([str(arg) for arg in forced], cwd=root, check=True, stdout=subprocess.DEVNULL)
+    assert revisions()["default/demo-resources"] == (revision + 2, "deployed")
+    count, managers = replicas()
+    assert count == 2 and managers and "kubectl-client-side-apply" not in managers, (count, managers)
+
     print(json.dumps({"ranAsDeployer": True, "companionsInstalledByPlainHelmInstall": 4, "noOpNewRevisions": 0,
                       "noOpVerifiedStacks": ["oci", "otel"], "failedEmptyDiffSynced": True,
                       "atomicMapsToRollbackOnFailure": True, "pendingBlockedBeforeAnyWrite": True,
@@ -638,7 +680,9 @@ def exercise(cfg, context):
                       "missingOrUnadoptedCompanionObjectRefused": True, "lookupSecretStableOnNoOp": True,
                       "liveImagesReadAsDeployer": True, "productionChecksOnKind": True,
                       "changedGeneratorTemplateRefusedInstall": True, "changedValueRefusedLiveApply": True,
-                      "liveApplyNoOp": True, "runningImagesMatchedLiveReferences": True}))
+                      "liveApplyNoOp": True, "runningImagesMatchedLiveReferences": True,
+                      "unforcedCompanionConflictLeftTheReleaseFailed": True,
+                      "forcedSyncRecoveredItAndHelmOwnsTheField": True}))
 
 
 if __name__ == "__main__":

@@ -623,16 +623,24 @@ here for a cluster that still carries the wider role or the tooling's leftovers.
    ```bash
    bash -euo pipefail <<'EOF'
    : "${KUBECONFIG:?Set the administrator kubeconfig}"
-   # The snapshot kinds exist only where the snapshot CRDs are installed. Any other failure,
-   # a denied or failed read included, stops the listing.
+   # Each snapshot kind exists only where its own CRD is installed, so each is asked for
+   # separately. Any other failure, a denied or failed read included, stops the listing.
    served=$(kubectl api-resources --api-group=snapshot.storage.k8s.io -o name)
-   if grep -q '^volumesnapshots\.' <<<"$served"; then
+   if grep -q '^volumesnapshotclasses\.' <<<"$served"; then
      kubectl get volumesnapshotclass jaeger-opensearch-oci-retain --ignore-not-found
+   else
+     echo "volumesnapshotclasses: not served by this cluster"
+   fi
+   if grep -q '^volumesnapshots\.' <<<"$served"; then
      kubectl -n opensearch get volumesnapshots -l jaegertracing.io/recovery-source=opensearch
+   else
+     echo "volumesnapshots: not served by this cluster"
+   fi
+   if grep -q '^volumesnapshotcontents\.' <<<"$served"; then
      kubectl get volumesnapshotcontents \
        -o custom-columns='NAME:.metadata.name,CLASS:.spec.volumeSnapshotClassName,POLICY:.spec.deletionPolicy,SNAPSHOT:.spec.volumeSnapshotRef.name,NAMESPACE:.spec.volumeSnapshotRef.namespace'
    else
-     echo "The cluster serves no snapshot kinds: no snapshot, snapshot content or snapshot class exists"
+     echo "volumesnapshotcontents: not served by this cluster"
    fi
    kubectl -n opensearch get persistentvolumeclaims,configmaps,pods -l jaegertracing.io/recovery-source=opensearch
    kubectl -n opensearch get persistentvolumeclaims \
@@ -641,7 +649,7 @@ here for a cluster that still carries the wider role or the tooling's leftovers.
    EOF
    ```
 
-   An empty answer, or the line that the cluster serves no snapshot kinds, means
+   An empty answer, or the line that a kind is not served by the cluster, means
    that kind was never created. The listing is complete only when its last line
    says so: any other error stops it, and a stopped listing is no basis for a
    cleanup. Deleting anything found is a separate,

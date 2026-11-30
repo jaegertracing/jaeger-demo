@@ -427,8 +427,8 @@ The invariants hold throughout:
   scripts `kubectl apply` the supplemental objects that the companions then own.
   `deploy.py` reads the releases of the four namespaces before its first write
   and stops, naming each namespace that holds a `demo-resources` release, on a
-  manual dispatch that leaves `engine` at its default and on a scheduled run
-  alike ([the engine switch](releases.md#the-engine-switch)). Until the schedule
+  manual dispatch with `engine=scripts` and on a scheduled run alike
+  ([the engine switch](releases.md#the-engine-switch)). Until the schedule
   switches to Helmfile, keep it paused: a scheduled run would only be refused.
   Plan the `mode: digest` pull request to follow adoption closely, because there
   is no daily refresh in between.

@@ -3,8 +3,17 @@
 
 # Retiring the in-cluster executor
 
-The daily update runs `scripts/demo/deploy.py` directly from the deploy workflow
-([#95](https://github.com/jaegertracing/jaeger-demo/issues/95)). This runbook moves
+The daily update runs in the deploy workflow's own job, with no in-cluster executor
+([#95](https://github.com/jaegertracing/jaeger-demo/issues/95)). When this runbook
+was written and carried out, that job ran `scripts/demo/deploy.py` on a schedule,
+so the steps below mention its fingerprint selection and the five fingerprints it
+recorded. The schedule now always runs the Helmfile engine, which keeps no such
+record, and the read-only selection review that step 9 names is gone
+([#204](https://github.com/jaegertracing/jaeger-demo/issues/204),
+[the engine switch](releases.md#the-engine-switch)). The steps are kept as the
+record of the procedure; the [migration plan](MIGRATION.md) holds its evidence.
+
+This runbook moves
 production from the [in-cluster executor](https://github.com/jaegertracing/jaeger-demo/blob/f9b54fe60b039633d00b5ea91dba6a40722e8fad/docs/in-cluster-executor.md) to that
 path and then removes what the executor design installed in the cluster. The
 executor's code, manifests and documents are removed from `main`; they stay

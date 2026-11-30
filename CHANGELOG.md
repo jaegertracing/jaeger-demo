@@ -13,8 +13,10 @@ A merge is not a production deployment. Deployment evidence and acceptance
 status live in [docs/MIGRATION.md](docs/MIGRATION.md) and the
 [release records](docs/releases.md). **Executor image** marks entries up to
 2026-11-23 whose merge changed a file the in-cluster executor guarded. New entries
-do not carry it: the daily update runs `scripts/demo/deploy.py` directly
-([#95](https://github.com/jaegertracing/jaeger-demo/issues/95)).
+do not carry it: the daily update runs in the deploy workflow's own job, with no
+in-cluster executor ([#95](https://github.com/jaegertracing/jaeger-demo/issues/95)),
+and always with the Helmfile engine, `scripts/demo/helmfile_deploy.py`
+([#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
 Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).

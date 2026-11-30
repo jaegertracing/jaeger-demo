@@ -986,8 +986,15 @@ waits for them to merge.
 ### Final acceptance checklist
 
 The agent collects the evidence; the maintainer who administers the cluster
-accepts. Every item is read from GitHub and the public endpoints, so none needs
-cluster credentials. Record each result, dated and sanitized, in the
+accepts. Items 1 to 4 are read from GitHub and the public endpoints and need no
+cluster credentials. What they show about the cluster itself (release statuses
+and revisions, the OpenSearch data claim, the Certificates, the running images,
+the identity's access) is what each run checked with its own identity and wrote
+to its record and log; nothing here reads the cluster again. Evidence that only
+cluster credentials can give, such as an administrator's `check --user` of both
+identities or a [live drift report](helmfile-applications.md#live-drift-report),
+comes from the maintainer and is named as theirs. Record each result, dated and
+sanitized, in the
 [migration plan's evidence](MIGRATION.md#current-evidence-and-unresolved-gates).
 
 1. **Scheduled refresh.** One scheduled run through the Helmfile engine in
@@ -1002,47 +1009,77 @@ cluster credentials. Record each result, dated and sanitized, in the
    chart's release and the new chart archive.
 3. **Healthy no-op.** One `digest` mode apply after adoption whose record shows
    every release unchanged. Upstream publishes a new snapshot most days, so a
-   scheduled run usually changes both Jaeger releases. A manual dispatch whose
-   `image_tag` names the snapshot the previous run deployed repeats that run's
-   inputs. With that run's record downloaded as for item 1:
+   scheduled run usually changes both Jaeger releases. A manual dispatch repeats
+   the previous run's inputs when its `expected_config_sha` is the commit that
+   run deployed and its `jaeger_image_tag` and `hotrod_image_tag` are the source
+   commits in that run's record (`image_tag` alone when both are the same
+   commit). The block reads the latest attempt of the run, of either event, and
+   checks that attempt's own record:
 
    ```bash
    bash -euo pipefail <<'EOF'
-   : "${RECORD:?Set the directory that holds deploy-record.json}"
-   jq -e '.outcome == "succeeded" and .operation == "apply" and .imageMode == "digest"
+   : "${RUN_ID:?Set the ID of the no-op run}"
+   run=$(gh run view "$RUN_ID" --repo jaegertracing/jaeger-demo --json attempt,status,conclusion)
+   jq -e '.status == "completed" and .conclusion == "success"' <<<"$run"
+   attempt=$(jq -r .attempt <<<"$run")
+   record="deploy-record-$RUN_ID-$attempt"
+   gh run download "$RUN_ID" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record"
+   jq -e --arg run "$RUN_ID" '
+     .run == $run and .outcome == "succeeded" and .operation == "apply" and .imageMode == "digest"
      and .verifiedStacks == ["oci", "otel"] and (.releases | length) == 10
      and all(.releases[]; .statusAfter == "deployed" and .changed == false
-       and .revisionBefore == .revisionAfter)' "$RECORD/deploy-record.json"
+       and .revisionBefore == .revisionAfter)
+     and .checks.otel.openSearchDataBindingUnchanged == true' "$record/deploy-record.json"
+   jq -r '.images | to_entries[] | .key as $stack | .value | to_entries[]
+     | [$stack, .key, .value.sourceCommit, .value.digest] | @tsv' "$record/deploy-record.json"
    EOF
    ```
 
+   The table it prints names each image's source commit and digest, to compare
+   with the previous run's record.
 4. **Observation.** At least 24 hours with no unexplained failure. The window
    starts when the run that accepts the last reviewed change (item 2) finishes,
-   and it spans at least one further scheduled run. List every run of the smoke
-   check, which runs every 30 minutes, and of the three workflows that change the
-   cluster:
+   and it spans at least one further scheduled run. The block lists the smoke
+   check, which is scheduled every 30 minutes, and the three workflows that
+   change the cluster. It takes every run that was created or last updated
+   inside the window, so a run that waited for approval or for the concurrency
+   group and ran inside the window is included:
 
    ```bash
    bash -euo pipefail <<'EOF'
    : "${FROM:?Set the UTC start of the window, for example 2026-11-30T13:20:00Z}"
    : "${TO:?Set the UTC end of the window}"
+   early=$(jq -rn --arg from "$FROM" '$from | fromdateiso8601 - 86400 | todateiso8601')
    for workflow in demo-smoke.yml ci-deploy-demo.yml ci-opensearch-reset.yml ci-opensearch-volume-expand.yml; do
-     runs=$(gh run list --repo jaegertracing/jaeger-demo --workflow "$workflow" --created "$FROM..$TO" \
-       --limit 200 --json databaseId,event,conclusion,createdAt)
+     listed=$(gh run list --repo jaegertracing/jaeger-demo --workflow "$workflow" --created "$early..$TO" \
+       --limit 500 --json databaseId,event,conclusion,attempt,createdAt,updatedAt)
+     jq -e 'length < 500' <<<"$listed" >/dev/null || { echo "$workflow: more than 499 runs, shorten the window" >&2; exit 1; }
+     runs=$(jq --arg from "$FROM" '[.[] | select(.createdAt >= $from or .updatedAt >= $from)] | sort_by(.createdAt)' <<<"$listed")
      jq -r --arg workflow "$workflow" \
-       '"\($workflow): \(length) run(s), \(map(select(.conclusion == "success")) | length) successful"' <<<"$runs"
-     jq -r 'sort_by(.createdAt)[] | select(.conclusion != "success")
-       | [.databaseId, .event, .conclusion, .createdAt] | @tsv' <<<"$runs"
+       '"\($workflow): \(length) run(s), \(map(select(.conclusion == "success" and .attempt == 1)) | length) successful on the first attempt"' <<<"$runs"
+     jq -r '.[] | select(.conclusion != "success" or .attempt != 1)
+       | [.databaseId, .event, .conclusion, "attempt \(.attempt)", .createdAt] | @tsv' <<<"$runs"
    done
+   jq -rn --arg from "$FROM" --arg to "$TO" --argjson runs "$(gh run list --repo jaegertracing/jaeger-demo \
+       --workflow demo-smoke.yml --created "$FROM..$TO" --limit 500 --json createdAt)" \
+     '[$from, ($runs | sort_by(.createdAt)[] | .createdAt), $to] | map(fromdateiso8601)
+       | [range(1; length) as $i | .[$i] - .[$i - 1]] | max / 60 | floor
+       | "demo-smoke.yml: longest gap between runs \(.) minute(s)"'
    EOF
    ```
 
-   Each run it lists by ID did not succeed and needs an explanation in the
-   evidence; a run still in progress shows an empty conclusion. A manual
-   deployment, reset or volume expansion in the window is named with its reason.
-   A failure that needs a production change to fix restarts the window after the
-   fix. At the start and at the end of the window, check both stacks and how long
-   each public certificate remains valid:
+   Every run it lists by ID needs an explanation in the evidence: it did not
+   succeed, is still in progress (an empty conclusion), or succeeded only on a
+   later attempt, which hides the failed one behind the latest conclusion. The
+   last line is the longest time without a smoke run. GitHub delays and
+   sometimes drops scheduled runs; a gap well over an hour means the window was
+   not watched for that long, and the evidence says so. A manual deployment,
+   reset or volume expansion in the window is named with its reason. GitHub does
+   not show a change an administrator made outside the workflows, so the
+   maintainer states whether there was one. A failure that needs a production
+   change to fix restarts the window after the fix. At the start and at the end
+   of the window, check both stacks and how long each public certificate remains
+   valid:
 
    ```bash
    bash -euo pipefail <<'EOF'
@@ -1058,12 +1095,16 @@ cluster credentials. Record each result, dated and sanitized, in the
    EOF
    ```
 
-   `stack_health.py` covers the public routes and pages over verified TLS, the
-   Jaeger UI and its analytics ID, Grafana database health, Dashboards status,
-   one completed HotROD dispatch per stack, a fresh server span and a finite
-   span-metrics bucket
-   ([public health checks](helmfile-applications.md#public-health-checks)). The
-   loop adds the remaining lifetime of the five public certificates.
+   Without `--since` these are routine checks. They show the state at that
+   moment: the public routes and pages over verified TLS, the Jaeger UI and its
+   analytics ID, Grafana database health, Dashboards status, one HotROD dispatch
+   that the check itself completes, a recent span of the stack's service and a
+   finite span-metrics bucket over the routine ten-minute rate
+   ([public health checks](helmfile-applications.md#public-health-checks)). They
+   do not show that a particular change is healthy. That proof is in the record
+   of the run that made the change, whose checks were bound to it
+   (`evidenceSince`). The loop adds the remaining lifetime of the five public
+   certificates.
 5. **Documentation and release-process rehearsal.** Each operator procedure is
    backed in one of three ways, and the evidence names which:
 
@@ -1073,8 +1114,8 @@ cluster credentials. Record each result, dated and sanitized, in the
    | Reviewed chart or configuration change, schedule pause and resume | `helmfile-deploy`, PR render diff | Item 2 |
    | Manual apply with a reviewed commit | `helmfile-deploy` | Item 3 |
    | Ownership patches, companion install, adoption apply | `companion-adoption`, `helmfile-runbook` | The phase 6 adoption |
-   | Deployer role change and access check | `deployer-access` | `0 difference(s)` for both identities after the last role change |
-   | Failed or pending release, rollback, StatefulSet repair, de-adoption | `release-phases`, `helmfile-runbook` | None required; a maintainer walk-through ([#74](https://github.com/jaegertracing/jaeger-demo/issues/74)) |
+   | Deployer role change and access check | `deployer-access` | Each run's **Verify the deployment identity's access** step; an administrator's `check --user` of both identities after the last role change, supplied by the maintainer |
+   | Failed or pending release, rollback, StatefulSet repair, de-adoption | `release-phases`, `helmfile-runbook` | None; the maintainer decided not to require a production walk-through ([#74](https://github.com/jaegertracing/jaeger-demo/issues/74), recorded in the migration plan) |
    | Trace data reset | `opensearch-reset` | None required; it deletes data and needs its own approval |
    | Volume expansion | `opensearch-expand-volume.test.sh` | None required; it runs only when the volume must grow |
 

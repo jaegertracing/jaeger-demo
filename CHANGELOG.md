@@ -54,7 +54,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   Deployment belongs to Helm release `jaeger/jaeger`, as scheduled runs already
   did, and upgrades HotROD in place; a Deployment the release does not own stops
   the run before Helm
-  (fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
+  ([#210](https://github.com/jaegertracing/jaeger-demo/pull/210),
+  fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
 
 - `docs/MIGRATION.md` records the apply that deployed the companion conflict fix
   and moved `default/demo-resources` from `failed` to `deployed`, with the

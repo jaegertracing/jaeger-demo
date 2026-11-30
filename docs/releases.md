@@ -133,10 +133,22 @@ an authoritative last-known-good image-digest store.
 
 Keep a sanitized release summary with the configuration history. Keep detailed
 operational records privately through migration acceptance and while any recorded
-revision remains a supported rollback target. Confirm storage location, access and
-retention before handover; expiring GitHub logs alone are insufficient. Never
-publish Secret contents, credentials, raw Helm values or unreviewed configuration
-payloads.
+revision remains a supported rollback target. Where that private record is kept,
+who can read it and for how long are the maintainer's decision at
+[final acceptance](#helmfile-acceptance) and are not recorded here yet; expiring
+GitHub logs and artifacts alone are insufficient. Never publish Secret contents,
+credentials, raw Helm values or unreviewed configuration payloads.
+
+The public record of a change has three parts, and no separate release notes are
+written:
+
+- The [CHANGELOG.md](../CHANGELOG.md) entry says what the merge changed in the
+  repository. A merge is not a deployment.
+- The dated entry in the
+  [migration plan's evidence](MIGRATION.md#current-evidence-and-unresolved-gates)
+  says what happened in production, sanitized: the run links, the releases and
+  revisions that changed, the checks and who approved.
+- The run's [deployment record](#deployment-record) holds the detail for 90 days.
 
 ## Change and verification process
 
@@ -441,6 +453,21 @@ OpenSearch downgrade, `clean`, `cleanup.sh`, namespace deletion and PVC deletion
 are not generic rollback procedures. Storage expansion cannot be reversed by
 shrinking the PVC. Disposable trace data allows a separately approved narrow
 [reset](#reset-the-trace-data); it does not authorize routine destructive maintenance.
+
+### Symptoms seen on the hosted demo
+
+Diagnose before any retry or rollback
+([incidents and escalation](cutover.md#incidents-and-escalation)). Each row is a
+failure that happened, with where it is recorded:
+
+| Symptom | Seen cause | What resolved it |
+| --- | --- | --- |
+| OTel verification fails or the `checkout` trace query finds nothing while every Pod runs; Jaeger logs rejected bulk requests | The OpenSearch data volume passed the flood-stage watermark and the indices became read-only ([#187](https://github.com/jaegertracing/jaeger-demo/issues/187)) | Space freed by the index cleaner; OpenSearch lifts the block itself. The [disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts) and 7-day [retention](../examples/otel-demo/README.md#index-retention) now come first; the [trace reset](#reset-the-trace-data) is the approved last resort |
+| The shop loads, but orders stall and checkout span metrics stop after an OTel demo upgrade | The restarted `flagd` Pod stayed Ready and answered no flag evaluation ([#160](https://github.com/jaegertracing/jaeger-demo/issues/160)) | An administrator deleted the `flagd` Pod. The stack check now needs a completed request and a bucket newer than the change, so a run no longer passes in that state |
+| An OpenSearch deployment fails verification just after Helm reports ready | Dashboards answered 503 while it started ([#111](https://github.com/jaegertracing/jaeger-demo/issues/111)) | Fixed: the Dashboards Pod is Ready only when its status API answers, and the check retries the public status read for a bounded time |
+| A manual run stops before any change, naming a missing snapshot | Upstream `main` HEAD has no published snapshot ([#110](https://github.com/jaegertracing/jaeger-demo/issues/110)) | Dispatch again with `image_tag=latest` or a published commit tag |
+| A run stops at **Verify the deployment identity's access** | A merged change to `ops/rbac/deployer.yaml` is not applied to the cluster | An administrator applies the role and reruns `check` ([changing the role](deployer-access.md#changing-the-role)) |
+| A Certificate is not `Ready`, or a public route fails TLS | cert-manager, its issuers and the ingress controller are externally owned | Read the status ([certificate management](../examples/otel-demo/ingress/README.md#certificate-management)) and escalate to the cluster administrator; no workflow repairs them |
 
 ## OpenSearch storage maintenance
 
@@ -752,6 +779,17 @@ and restarts nothing, so no pod template changes. A scheduled run never installs
   never rendered values. Reconcile applies only a selection whose compatibility
   receipt matches it and the configuration commit.
 
+In `digest` mode Jaeger and HotROD are resolved separately
+(`scripts/demo/promotion_images.py`, through
+`scripts/utils/resolve-demo-snapshot-tags.sh`), so the two can come from different
+commits, and the record names each:
+
+| Image tag input | Scheduled run | Manual run |
+| --- | --- | --- |
+| None | The snapshot of upstream `main` HEAD. When that tag is not published, the newest published commit tag | The snapshot of upstream `main` HEAD. When that tag is not published, the run stops at **Resolve and validate images** |
+| A commit tag | Not applicable: a scheduled run has no inputs | Exactly that tag. An unpublished tag stops the run; no other image is substituted |
+| `latest` | Not applicable | The newest published commit tag, never the moving `latest` tag itself |
+
 ### What a Helmfile run does
 
 Before the first step that holds the OCI API key:
@@ -968,6 +1006,53 @@ Helm value, Secret, diff or storage identifier: anyone who can read the
 repository's Actions can read both. On an error the command prints only its type;
 the commands' own output above it in the log has the detail. Copy what a rollback needs into the private release record before the
 artifact expires.
+
+### Last-known-good state
+
+No store in the cluster or the repository holds a last-known-good deployment. It
+is the most recent apply whose record has `outcome: succeeded`: both stacks passed
+their checks, and the record names the configuration commit, each image's
+reference, source commit and digest, the chart archives, the tool versions and
+every release's revision. The fingerprints in
+`default/jaeger-demo-deployment-revisions` are patched only after a stack passes,
+but they hold no image digest and are not that state. A run that failed or was
+refused never becomes last-known-good, whatever it changed.
+
+Download the latest successful run's record and print what a return to it needs:
+
+```bash
+bash -euo pipefail <<'EOF'
+read -r id attempt < <(gh run list --repo jaegertracing/jaeger-demo --workflow ci-deploy-demo.yml \
+  --status success --limit 1 --json databaseId,attempt --jq '.[0] | "\(.databaseId) \(.attempt)"')
+record="deploy-record-$id-$attempt"
+gh run download "$id" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record"
+jq -e '.outcome == "succeeded" and .operation == "apply"' "$record/deploy-record.json"
+jq -r '"configuration \(.configCommit)",
+  (.images | to_entries[] | .key as $stack | .value | to_entries[]
+    | "\($stack) \(.key) \(.value.sourceCommit) \(.value.reference)"),
+  (.releases[] | "\(.id) revision \(.revisionAfter)")' "$record/deploy-record.json"
+EOF
+```
+
+How to return to it depends on what has to go back:
+
+- **Images.** Dispatch a manual apply of the reviewed commit with
+  `jaeger_image_tag` and `hotrod_image_tag` set to the recorded source commits
+  ([which image a run selects](#images)). Compare the digests in the new record
+  with the recorded ones; a different digest under the same commit tag means the
+  tag was republished, so stop. The next scheduled run resolves upstream `main`
+  again: set `DEMO_SCHEDULE_ENABLED` to `false` for as long as the pinned images
+  must stay.
+- **Configuration.** The workflow deploys only `main`, and a manual Helmfile run
+  only the commit named by `expected_config_sha`. Return to an earlier
+  configuration with a reviewed revert on `main`, never by dispatching an old
+  commit.
+- **One release.**
+  [Roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)
+  uses the revisions the record lists. An OpenSearch downgrade is not a rollback.
+
+The artifact expires after 90 days. Copy what a return needs into the private
+release record while it can still be read.
 
 ## Helmfile acceptance
 

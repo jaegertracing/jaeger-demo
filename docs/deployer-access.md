@@ -479,6 +479,66 @@ production cluster: it shows nothing about the bindings an administrator
 applied, OCI IAM policies, or group grants outside Kubernetes. The production
 check above still applies.
 
+## Rotating or revoking a credential
+
+Names only belong here. No value, OCID or key fingerprint goes into the
+repository, an issue, a pull request or a log. An agent does not handle these
+values: the administrator who owns the identity performs every step that touches
+one.
+
+| Credential | Stored as | Used by |
+| --- | --- | --- |
+| The manual identity's OCI API signing key | Environment `demo-apply`: `OCI_CLI_USER`, `OCI_CLI_TENANCY`, `OCI_CLI_FINGERPRINT`, `OCI_CLI_KEY_CONTENT`, `OCI_CLI_REGION`, `OKE_CLUSTER_OCID` | Manual runs of the three writer workflows |
+| The scheduled identity's OCI API signing key | Environment `demo-scheduled`: the same six names | The scheduled deploy run |
+| The Slack webhook of the workflows | Repository secret `SLACK_WEBHOOK_URL` | `ci-deploy-demo.yml`, `demo-run-observer.yml`, `demo-smoke.yml` |
+| The Slack webhook of Alertmanager | Secret `default/alertmanager-slack-webhook`, key `url`, created by an administrator ([OpenSearch disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts)) | The OpenSearch disk alerts |
+
+The role bindings name each identity's OCI user, not its key. Replacing a key
+therefore changes nothing in the cluster, and `check` is not affected.
+
+**Rotate an OCI API signing key.**
+
+1. Confirm that no writer workflow is queued or running. For the scheduled
+   identity, stay clear of the 13:00 UTC run or set `DEMO_SCHEDULE_ENABLED` to
+   `false` first.
+2. Add a second API signing key to the identity's OCI user. A user can hold more
+   than one
+   ([OCI credentials](https://docs.oracle.com/en-us/iaas/Content/Identity/Tasks/managingcredentials.htm)),
+   so the old key keeps working until step 5.
+3. Set `OCI_CLI_KEY_CONTENT` and `OCI_CLI_FINGERPRINT` in that identity's
+   environment to the new key, for example with
+   `gh secret set <name> --env <environment> --repo jaegertracing/jaeger-demo`,
+   which reads the value from standard input. Never pass a value as an argument.
+   The other four secrets do not change.
+4. Prove the new key before removing the old one. For the manual identity,
+   dispatch **Reset OTel Demo OpenSearch Trace Data** with `operation=list`,
+   which changes nothing, and require **Verify the deployment identity's
+   access** to pass. For the scheduled identity only a scheduled run uses the
+   environment, so the proof is that step in the next scheduled run.
+5. Delete the old key from the OCI user. Record the date in the private release
+   record.
+
+**Revoke a key that may be exposed.** Delete it from the OCI user first: that
+takes effect without any change to GitHub or the cluster, and every later run of
+that identity fails at its first authenticated call to the cluster. Set `DEMO_SCHEDULE_ENABLED`
+to `false` if it is the scheduled identity. Then rotate as above, starting at
+step 2, and review what the identity could reach
+([what a holder can reach](#what-a-holder-can-reach)) against the Helm history of
+the ten releases and the workflow runs since the exposure.
+
+**Remove the scheduled identity.** Apply the bindings again for the manual user
+alone ([apply and bind](#apply-and-bind)), which removes the scheduled user from
+the six deployer bindings, set `DEMO_SCHEDULE_ENABLED` to `false`, delete the
+user's API keys, and require `0 difference(s)` from `check --identity manual`.
+`bindings` always names a manual user, so replacing that one means binding its
+successor in the same command.
+
+**Rotate a Slack webhook.** Create the new webhook in the Slack app, set
+`SLACK_WEBHOOK_URL`, and replace the `url` key of
+`default/alertmanager-slack-webhook` the way the Secret was created. Alertmanager
+reads the mounted file again without a restart. Then revoke the old webhook in
+Slack.
+
 ## Changing the role
 
 `scripts/demo/deployer_access.py` builds the required access from three sources: the

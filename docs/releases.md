@@ -623,19 +623,28 @@ here for a cluster that still carries the wider role or the tooling's leftovers.
    ```bash
    bash -euo pipefail <<'EOF'
    : "${KUBECONFIG:?Set the administrator kubeconfig}"
-   # A kind that was never created answers with an error; it must not stop the listing.
-   kubectl get volumesnapshotclass jaeger-opensearch-oci-retain || true
-   kubectl -n opensearch get volumesnapshots -l jaegertracing.io/recovery-source=opensearch || true
-   kubectl -n opensearch get persistentvolumeclaims,configmaps,pods -l jaegertracing.io/recovery-source=opensearch || true
-   kubectl get volumesnapshotcontents \
-     -o custom-columns='NAME:.metadata.name,CLASS:.spec.volumeSnapshotClassName,POLICY:.spec.deletionPolicy,SNAPSHOT:.spec.volumeSnapshotRef.name,NAMESPACE:.spec.volumeSnapshotRef.namespace' || true
+   # The snapshot kinds exist only where the snapshot CRDs are installed. Any other failure,
+   # a denied or failed read included, stops the listing.
+   served=$(kubectl api-resources --api-group=snapshot.storage.k8s.io -o name)
+   if grep -q '^volumesnapshots\.' <<<"$served"; then
+     kubectl get volumesnapshotclass jaeger-opensearch-oci-retain --ignore-not-found
+     kubectl -n opensearch get volumesnapshots -l jaegertracing.io/recovery-source=opensearch
+     kubectl get volumesnapshotcontents \
+       -o custom-columns='NAME:.metadata.name,CLASS:.spec.volumeSnapshotClassName,POLICY:.spec.deletionPolicy,SNAPSHOT:.spec.volumeSnapshotRef.name,NAMESPACE:.spec.volumeSnapshotRef.namespace'
+   else
+     echo "The cluster serves no snapshot kinds: no snapshot, snapshot content or snapshot class exists"
+   fi
+   kubectl -n opensearch get persistentvolumeclaims,configmaps,pods -l jaegertracing.io/recovery-source=opensearch
    kubectl -n opensearch get persistentvolumeclaims \
      -o custom-columns='NAME:.metadata.name,VOLUME:.spec.volumeName,CAPACITY:.status.capacity.storage,PHASE:.status.phase'
+   echo "The listing is complete"
    EOF
    ```
 
-   A `NotFound` answer, or an error that the server has no such resource type,
-   means that kind was never created. Deleting anything found is a separate,
+   An empty answer, or the line that the cluster serves no snapshot kinds, means
+   that kind was never created. The listing is complete only when its last line
+   says so: any other error stops it, and a stopped listing is no basis for a
+   cleanup. Deleting anything found is a separate,
    explicitly approved administrator action, because it is not reversible:
 
    - A restored claim `jaeger-os-restore-<run>` is a full copy of the data volume

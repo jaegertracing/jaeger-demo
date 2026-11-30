@@ -36,7 +36,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   rotate or revoke an identity's API key and the Slack webhooks, the labels and
   order of the ten releases, how to investigate drift after adoption, and a
   table of failures seen on the hosted demo with their causes
-  (refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+  ([#211](https://github.com/jaegertracing/jaeger-demo/pull/211),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 
 ### Changed
 

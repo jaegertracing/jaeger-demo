@@ -115,7 +115,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   anonymous write on every OTel check and requires the refusal. One Dashboards
   route still stores usage counters for a visitor
   ([OpenSearch credentials](docs/releases.md#opensearch-credentials))
-  ([#PRB](https://github.com/jaegertracing/jaeger-demo/pull/PRB),
+  ([#217](https://github.com/jaegertracing/jaeger-demo/pull/217),
   refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 - Jaeger and its index cleaner in the OTel demo now present credentials to
   OpenSearch as the user `jaeger`, from the Secret

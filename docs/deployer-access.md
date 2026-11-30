@@ -503,6 +503,7 @@ one.
 | The scheduled identity's OCI API signing key | Environment `demo-scheduled`: the same six names | The scheduled deploy run |
 | The Slack webhook of the workflows | Repository secret `SLACK_WEBHOOK_URL` | `ci-deploy-demo.yml`, `demo-run-observer.yml`, `demo-smoke.yml` |
 | The Slack webhook of Alertmanager | Secret `default/alertmanager-slack-webhook`, key `url`, created by an administrator ([OpenSearch disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts)) | The OpenSearch disk alerts |
+| The OpenSearch password of the user `jaeger` | Secret `jaeger/jaeger-opensearch-credentials`, key `password`, created by an administrator with `scripts/demo/opensearch_security.py bootstrap` ([OpenSearch credentials](releases.md#opensearch-credentials)) | Jaeger and its index cleaner |
 
 The role bindings name each identity's OCI user, not its key. Replacing a key
 therefore changes nothing in the cluster, and `check` is not affected.

@@ -691,6 +691,7 @@ does not interrupt trace ingestion.
 - **Who creates it.** A cluster administrator, once, before the first deployment
   that references it:
 
+  <!-- not-rehearsed: an administrator's command with a placeholder; opensearch_security_test.py covers it without a cluster -->
   ```bash
   python3 scripts/demo/opensearch_security.py bootstrap --context <kubeconfig-context>
   ```

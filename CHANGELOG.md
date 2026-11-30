@@ -101,6 +101,18 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   stops at the same conflict. Application releases are not forced ([#223](https://github.com/jaegertracing/jaeger-demo/pull/223),
   refs [#222](https://github.com/jaegertracing/jaeger-demo/issues/222)).
 
+### Security
+
+- Jaeger and its index cleaner in the OTel demo now present credentials to
+  OpenSearch as the user `jaeger`, from the Secret
+  `jaeger/jaeger-opensearch-credentials`. A cluster administrator creates it once
+  with `scripts/demo/opensearch_security.py bootstrap`, and a Helmfile apply
+  refuses before its first write while it is absent. OpenSearch still runs without
+  authentication and ignores the credentials; this prepares the read-only public
+  Dashboards. The Jaeger configuration gate accepts that one Secret reference
+  ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),
+  refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 ## 2026-11-29
 
 ### Added

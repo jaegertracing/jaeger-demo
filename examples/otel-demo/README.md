@@ -58,6 +58,9 @@ Environment variables:
 ROLLOUT_TIMEOUT=900 ./deploy-all.sh upgrade
 ```
 
+Jaeger needs the `jaeger-opensearch-credentials` Secret before its Pod can start;
+see [OpenSearch credentials](#opensearch-credentials).
+
 ## What gets deployed
 - Namespace `opensearch`:
   - OpenSearch (single node) StatefulSet
@@ -259,6 +262,27 @@ The Jaeger deployment uses `jaeger-config.yaml` to configure the Jaeger v2
 `jaeger_storage` extension against the in-cluster OpenSearch service. The Helm
 chart storage type is set to `elasticsearch` for compatibility with the chart's
 persistent-storage wiring, while the Jaeger runtime config points at OpenSearch.
+
+### OpenSearch credentials
+
+Jaeger and its index cleaner authenticate to OpenSearch as the user `jaeger`. The
+password is in the Secret `jaeger-opensearch-credentials` (key `password`) in the
+`jaeger` namespace, which no chart and no script in this directory creates.
+OpenSearch still runs without authentication and ignores it, but the Jaeger and
+cleaner Pods reference the Secret and cannot start without it.
+
+On the hosted demo a cluster administrator creates it once
+([OpenSearch credentials](../../docs/releases.md#opensearch-credentials)). On your
+own cluster, create it before Jaeger is deployed, or while `deploy-all.sh` waits
+for the Jaeger rollout; the Pod starts as soon as the Secret exists:
+
+```bash path=null start=null
+kubectl create namespace jaeger --dry-run=client -o yaml | kubectl apply -f -
+python3 ../../scripts/demo/opensearch_security.py bootstrap --context "$(kubectl config current-context)"
+```
+
+`./deploy-all.sh clean` deletes the `jaeger` namespace and the Secret with it, so
+run both commands again during or after a clean install.
 
 ### OpenSearch disk alerts
 

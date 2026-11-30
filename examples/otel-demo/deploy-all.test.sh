@@ -164,8 +164,6 @@ expected_jaeger_helm_args() {
     printf " [%s]" \
       --set allInOne.enabled=true \
       --set storage.type=elasticsearch \
-      --set storage.elasticsearch.anonymous=true \
-      --set storage.elasticsearch.usePassword=false \
       --set storage.elasticsearch.host=opensearch-cluster-single.opensearch.svc.cluster.local \
       --set storage.elasticsearch.port=9200 \
       --set "allInOne.image.repository=$JAEGER_IMAGE_REPOSITORY" \

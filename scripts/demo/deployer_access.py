@@ -80,6 +80,10 @@ HELMFILE_COMMANDS = (
     HelmfileCommand("helm install demo-resources --server-side=true --wait=legacy --create-namespace=false",
                     "release_phases.install_args", ("list", "create", "update"), ("manual",),
                     "checks that the name is unused, writes revision 1 and records its status"),
+    HelmfileCommand("kubectl get secret <name> -n <namespace> -o go-template=<key names>",
+                    "helmfile_deploy.required_secrets", ("get",), BOTH,
+                    "reads, by name, a Secret an administrator created outside the releases and prints its key "
+                    "names only, to refuse before the first write while it is absent"),
 )
 # Helm 4.3.2 upgrades default to --server-side=auto: a release keeps the apply method its last
 # revision was stored with. The script path's releases were stored either way (Helm 3 and

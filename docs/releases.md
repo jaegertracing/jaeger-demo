@@ -669,6 +669,47 @@ here for a cluster that still carries the wider role or the tooling's leftovers.
    - Delete by exact name, one object at a time, after reading the list again.
      Record what was found, what was deleted and when in the release record.
 
+## OpenSearch credentials
+
+Jaeger and its index cleaner in the `jaeger` namespace present a user name and
+password to OpenSearch, as the OpenSearch user `jaeger`
+([#42](https://github.com/jaegertracing/jaeger-demo/issues/42)). OpenSearch still
+runs with its security plugin disabled, so it ignores them and accepts
+unauthenticated requests as before. They are in place so that enabling the plugin
+does not interrupt trace ingestion.
+
+- **Where the password lives.** Only in the Secret
+  `jaeger/jaeger-opensearch-credentials`, key `password`. It is in no file of this
+  repository, no Helm release and no rendered manifest. The Jaeger chart reads it
+  into the `ES_PASSWORD` variable of the Jaeger and cleaner containers
+  (`storage.elasticsearch` in `examples/otel-demo/jaeger-values.yaml`), and
+  `examples/otel-demo/jaeger-config.yaml` expands `${env:ES_PASSWORD}`.
+- **Who creates it.** A cluster administrator, once, before the first deployment
+  that references it:
+
+  ```bash
+  python3 scripts/demo/opensearch_security.py bootstrap --context <kubeconfig-context>
+  ```
+
+  It creates the Secret with a random password that it never prints, passes on a
+  command line or writes to a file. An existing Secret is kept, so a second run
+  changes nothing. `status` in place of `bootstrap` reports `present`, `absent`
+  or `incomplete` from the key names alone and exits non-zero unless every Secret
+  is present. No workflow identity runs either command.
+- **What a deployment checks.** Before its first write, a Helmfile apply reads the
+  Secret's key names and refuses the run while the Secret or its key is absent,
+  naming it. A Pod that references a missing Secret cannot start.
+- **The Jaeger configuration gate.** The gate accepts this one reference,
+  `ES_PASSWORD` from that Secret and key in the OTel stack, and gives the binary a
+  fixed placeholder, because validation only has to resolve the name. Any other
+  environment value that is not a literal still fails the gate.
+- **Replacing the password.** While the plugin is disabled the value is unused:
+  delete the Secret, run `bootstrap` again and restart `deployment/jaeger` in the
+  `jaeger` namespace so the Pod reads the new value.
+- **The script path.** `examples/otel-demo/deploy-all.sh` neither creates nor
+  checks the Secret
+  ([OpenSearch credentials](../examples/otel-demo/README.md#opensearch-credentials)).
+
 ## Helmfile engine
 
 [scripts/demo/helmfile_deploy.py](../scripts/demo/helmfile_deploy.py) deploys the
@@ -861,7 +902,9 @@ the pinned tools for every Helm and Helmfile call:
    `default/jaeger-demo-deployment-revisions`, which it requires; one `helm list`
    per release namespace; `helm history --max 1` for each selected release, which
    must agree with the listing in status and revision; for a companion install the
-   checks above; and the OpenSearch data claim and volume.
+   checks above; and the OpenSearch data claim and volume. On an apply it also reads
+   the key names of each Secret that a release references and an administrator
+   creates ([OpenSearch credentials](#opensearch-credentials)), and requires them.
 3. Runs `release_phases.run`: a release in any state but `deployed` or `failed`,
    or absent without a requested first install, stops the run here, before any
    write. Then the OCI releases (`default/prometheus`, `default/jaeger`,

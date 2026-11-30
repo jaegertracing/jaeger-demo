@@ -1042,9 +1042,11 @@ sanitized, in the
    and it spans at least one further scheduled run. The block lists the smoke
    check, which is scheduled every 30 minutes, and the three workflows that
    change the cluster. It takes every run created inside the window, and every
-   run created in the seven days before it that was last updated inside it, so
-   a run that waited for approval or for the concurrency group and ran inside
-   the window is included. A run created earlier than that is not listed:
+   run created in the seven days before it that was updated at or after the
+   window's start, so a run that waited for approval or for the concurrency
+   group and ran inside the window is included. A run created earlier than that
+   is not listed. The listing has one row per run, with the latest attempt's
+   conclusion and the time of the last update:
 
    ```bash
    bash -euo pipefail <<'EOF'
@@ -1055,16 +1057,18 @@ sanitized, in the
      listed=$(gh run list --repo jaegertracing/jaeger-demo --workflow "$workflow" --created "$early..$TO" \
        --limit 1000 --json databaseId,event,conclusion,attempt,createdAt,updatedAt)
      jq -e 'length < 1000' <<<"$listed" >/dev/null || { echo "$workflow: 1000 runs or more, the listing is cut" >&2; exit 1; }
-     runs=$(jq --arg from "$FROM" --arg to "$TO" '[.[] | select(.createdAt >= $from
-       or (.updatedAt >= $from and .updatedAt <= $to))] | sort_by(.createdAt)' <<<"$listed")
+     runs=$(jq --arg from "$FROM" '[.[] | select(.createdAt >= $from or .updatedAt >= $from)]
+       | sort_by(.createdAt)' <<<"$listed")
      jq -r --arg workflow "$workflow" \
        '"\($workflow): \(length) run(s), \(map(select(.conclusion == "success" and .attempt == 1)) | length) successful on the first attempt"' <<<"$runs"
      # Every run of a workflow that changes the cluster; of the smoke check only the exceptions.
-     jq -r --arg workflow "$workflow" '.[]
-       | select($workflow != "demo-smoke.yml" or .conclusion != "success" or .attempt != 1)
-       | [.databaseId, .event, .conclusion, "attempt \(.attempt)", .createdAt] | @tsv' <<<"$runs"
+     jq -r --arg workflow "$workflow" --arg to "$TO" '.[]
+       | select($workflow != "demo-smoke.yml" or .conclusion != "success" or .attempt != 1 or .updatedAt > $to)
+       | [.databaseId, .event, .conclusion, "attempt \(.attempt)", .createdAt, "updated \(.updatedAt)"] | @tsv' <<<"$runs"
      if [ "$workflow" = demo-smoke.yml ]; then
-       jq -r --arg from "$FROM" --arg to "$TO" '[$from, (.[] | select(.conclusion == "success") | .createdAt), $to]
+       # Only a run that passed on its first attempt and finished inside the window counts as a check.
+       jq -r --arg from "$FROM" --arg to "$TO" '[$from, (.[] | select(.conclusion == "success" and .attempt == 1
+           and .createdAt >= $from and .updatedAt <= $to) | .createdAt), $to]
          | map(fromdateiso8601) | sort | [range(1; length) as $i | .[$i] - .[$i - 1]] | max / 60 | floor
          | "demo-smoke.yml: longest time without a passing check \(.) minute(s)"' <<<"$runs"
      fi
@@ -1074,11 +1078,15 @@ sanitized, in the
 
    Every smoke run it lists by ID needs an explanation in the evidence: it did
    not succeed, was skipped because `DEMO_SMOKE_ENABLED` was off, is still in
-   progress (an empty conclusion), or succeeded only on a later attempt, which
-   hides the failed one behind the latest conclusion. The line after them is
-   the longest stretch of the window with no passing health check, counted from
-   the window's start, between passing runs, and to its end. A run that failed
-   or was skipped does not shorten it. GitHub delays and sometimes drops
+   progress (an empty conclusion), succeeded only on a later attempt, which
+   hides the failed one behind the latest conclusion, or was updated after the
+   window ended. For a run with a later attempt, or one updated outside the
+   window, the row cannot say what happened inside it: read each attempt with
+   `gh run view <id> --attempt <n>` and record the ones that ran in the window.
+   The line after them is the longest stretch of the window with no passing
+   health check, counted from the window's start, between passing runs, and to
+   its end. Only a run that passed on its first attempt and finished inside the
+   window shortens it. GitHub delays and sometimes drops
    scheduled runs; a stretch well over an hour means the demo was not shown
    healthy for that long, and the evidence says so. Every run of the three
    writer workflows is listed, successful ones too: each manual deployment,

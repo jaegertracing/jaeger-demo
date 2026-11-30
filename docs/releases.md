@@ -1015,8 +1015,8 @@ first, then:
 
 1. Dispatch **Deploy Jaeger Demo to OKE** from `main` (the workflow always runs
    `upgrade`).
-   - **Scripts engine only**, before Helmfile adoption: dispatch for the affected
-     component. The OTel sample application is `demo_stack=otel` and
+   - **Scripts engine only**, before Helmfile adoption: dispatch with
+     `engine=scripts` for the affected component. The OTel sample application is `demo_stack=otel` and
      `otel_deploy_scope=otel-demo`. OCI monitoring is `demo_stack=oci` and
      `otel_deploy_scope=monitoring`.
    - **After Helmfile adoption**: the Helmfile engine has no component scope and

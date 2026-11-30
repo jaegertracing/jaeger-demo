@@ -41,8 +41,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - A manual **Deploy Jaeger Demo to OKE** dispatch now defaults to the Helmfile
   engine. The former default, `scripts`, is refused on the adopted cluster, so a
   dispatch that left `engine` alone always failed. Choose `engine=scripts`
-  explicitly for a script run after de-adoption. Scheduled runs still follow
-  `DEMO_DEPLOY_ENGINE`
+  explicitly for a script run after de-adoption; the runbook commands for script
+  runs now name it. Scheduled runs still follow `DEMO_DEPLOY_ENGINE`
   ([#199](https://github.com/jaegertracing/jaeger-demo/pull/199),
   refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - `docs/MIGRATION.md` records the Alertmanager Slack Secret for the OpenSearch

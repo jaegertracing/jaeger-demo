@@ -1041,41 +1041,49 @@ sanitized, in the
    starts when the run that accepts the last reviewed change (item 2) finishes,
    and it spans at least one further scheduled run. The block lists the smoke
    check, which is scheduled every 30 minutes, and the three workflows that
-   change the cluster. It takes every run that was created or last updated
-   inside the window, so a run that waited for approval or for the concurrency
-   group and ran inside the window is included:
+   change the cluster. It takes every run created inside the window, and every
+   run created in the seven days before it that was last updated inside it, so
+   a run that waited for approval or for the concurrency group and ran inside
+   the window is included. A run created earlier than that is not listed:
 
    ```bash
    bash -euo pipefail <<'EOF'
    : "${FROM:?Set the UTC start of the window, for example 2026-11-30T13:20:00Z}"
    : "${TO:?Set the UTC end of the window}"
-   early=$(jq -rn --arg from "$FROM" '$from | fromdateiso8601 - 86400 | todateiso8601')
+   early=$(jq -rn --arg from "$FROM" '$from | fromdateiso8601 - 604800 | todateiso8601')
    for workflow in demo-smoke.yml ci-deploy-demo.yml ci-opensearch-reset.yml ci-opensearch-volume-expand.yml; do
      listed=$(gh run list --repo jaegertracing/jaeger-demo --workflow "$workflow" --created "$early..$TO" \
-       --limit 500 --json databaseId,event,conclusion,attempt,createdAt,updatedAt)
-     jq -e 'length < 500' <<<"$listed" >/dev/null || { echo "$workflow: more than 499 runs, shorten the window" >&2; exit 1; }
-     runs=$(jq --arg from "$FROM" '[.[] | select(.createdAt >= $from or .updatedAt >= $from)] | sort_by(.createdAt)' <<<"$listed")
+       --limit 1000 --json databaseId,event,conclusion,attempt,createdAt,updatedAt)
+     jq -e 'length < 1000' <<<"$listed" >/dev/null || { echo "$workflow: 1000 runs or more, the listing is cut" >&2; exit 1; }
+     runs=$(jq --arg from "$FROM" --arg to "$TO" '[.[] | select(.createdAt >= $from
+       or (.updatedAt >= $from and .updatedAt <= $to))] | sort_by(.createdAt)' <<<"$listed")
      jq -r --arg workflow "$workflow" \
        '"\($workflow): \(length) run(s), \(map(select(.conclusion == "success" and .attempt == 1)) | length) successful on the first attempt"' <<<"$runs"
-     jq -r '.[] | select(.conclusion != "success" or .attempt != 1)
+     # Every run of a workflow that changes the cluster; of the smoke check only the exceptions.
+     jq -r --arg workflow "$workflow" '.[]
+       | select($workflow != "demo-smoke.yml" or .conclusion != "success" or .attempt != 1)
        | [.databaseId, .event, .conclusion, "attempt \(.attempt)", .createdAt] | @tsv' <<<"$runs"
+     if [ "$workflow" = demo-smoke.yml ]; then
+       jq -r --arg from "$FROM" --arg to "$TO" '[$from, (.[] | select(.conclusion == "success") | .createdAt), $to]
+         | map(fromdateiso8601) | sort | [range(1; length) as $i | .[$i] - .[$i - 1]] | max / 60 | floor
+         | "demo-smoke.yml: longest time without a passing check \(.) minute(s)"' <<<"$runs"
+     fi
    done
-   jq -rn --arg from "$FROM" --arg to "$TO" --argjson runs "$(gh run list --repo jaegertracing/jaeger-demo \
-       --workflow demo-smoke.yml --created "$FROM..$TO" --limit 500 --json createdAt)" \
-     '[$from, ($runs | sort_by(.createdAt)[] | .createdAt), $to] | map(fromdateiso8601)
-       | [range(1; length) as $i | .[$i] - .[$i - 1]] | max / 60 | floor
-       | "demo-smoke.yml: longest gap between runs \(.) minute(s)"'
    EOF
    ```
 
-   Every run it lists by ID needs an explanation in the evidence: it did not
-   succeed, is still in progress (an empty conclusion), or succeeded only on a
-   later attempt, which hides the failed one behind the latest conclusion. The
-   last line is the longest time without a smoke run. GitHub delays and
-   sometimes drops scheduled runs; a gap well over an hour means the window was
-   not watched for that long, and the evidence says so. A manual deployment,
-   reset or volume expansion in the window is named with its reason. GitHub does
-   not show a change an administrator made outside the workflows, so the
+   Every smoke run it lists by ID needs an explanation in the evidence: it did
+   not succeed, was skipped because `DEMO_SMOKE_ENABLED` was off, is still in
+   progress (an empty conclusion), or succeeded only on a later attempt, which
+   hides the failed one behind the latest conclusion. The line after them is
+   the longest stretch of the window with no passing health check, counted from
+   the window's start, between passing runs, and to its end. A run that failed
+   or was skipped does not shorten it. GitHub delays and sometimes drops
+   scheduled runs; a stretch well over an hour means the demo was not shown
+   healthy for that long, and the evidence says so. Every run of the three
+   writer workflows is listed, successful ones too: each manual deployment,
+   reset or volume expansion in the window is named with its reason. GitHub
+   does not show a change an administrator made outside the workflows, so the
    maintainer states whether there was one. A failure that needs a production
    change to fix restarts the window after the fix. At the start and at the end
    of the window, check both stacks and how long each public certificate remains

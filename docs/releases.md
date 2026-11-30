@@ -706,7 +706,7 @@ That is a recorded exception to the execution contract
 - **Who creates them.** A cluster administrator, once, before the first
   deployment that references them:
 
-  <!-- not-rehearsed: an administrator's command with a placeholder; opensearch_security_test.py covers it without a cluster -->
+  <!-- not-rehearsed: an administrator's command with a placeholder; the opensearch-reset rehearsal calls the same function on kind -->
   ```bash
   python3 scripts/demo/opensearch_security.py bootstrap --context <kubeconfig-context>
   ```
@@ -784,6 +784,7 @@ is deleted while no visitor can reach OpenSearch:
 2. Delete the index from inside the OpenSearch container, as the cluster
    administrator, and check that it is gone:
 
+   <!-- not-rehearsed: part of the rollback, which no rehearsal runs -->
    ```bash
    kubectl -n opensearch exec opensearch-cluster-single-0 -c opensearch -- \
      curl -fsS -X DELETE 'http://localhost:9200/.opendistro_security'
@@ -803,6 +804,7 @@ index does not exist. After the first secured start, a merged edit to the roles
 or role mappings in `opensearch-values.yaml` changes the ConfigMap and nothing
 else: restarting the Pod does not apply it. An administrator applies it:
 
+<!-- not-rehearsed: an administrator's command with a placeholder; the opensearch-reset rehearsal calls the same function on kind -->
 ```bash
 python3 scripts/demo/opensearch_security.py apply --context <kubeconfig-context>
 ```
@@ -821,6 +823,7 @@ in the PR which edits need this step.
 
 An administrator replaces one account's password with
 
+<!-- not-rehearsed: an administrator's command with placeholders; the opensearch-reset rehearsal calls the same function on kind -->
 ```bash
 python3 scripts/demo/opensearch_security.py rotate --context <kubeconfig-context> --user <account>
 ```

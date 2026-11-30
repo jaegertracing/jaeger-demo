@@ -27,7 +27,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - `docs/MIGRATION.md` records the maintainer's decision to close the runbook
   issue without a production walk-through of the recovery, rollback,
   StatefulSet repair and de-adoption steps, which have run only in the kind
-  rehearsal
+  rehearsal, and ticks the four phase 5 exit criteria
   ([#198](https://github.com/jaegertracing/jaeger-demo/pull/198),
   fixes [#74](https://github.com/jaegertracing/jaeger-demo/issues/74)).
 - `docs/MIGRATION.md` records the Alertmanager Slack Secret for the OpenSearch

@@ -114,7 +114,7 @@ Exit criteria:
 
 ### 5. Helmfile conversion
 
-Credential-free implementation and rehearsal are in progress. The plan-and-apply bundle this phase was first written around is retired by [#95](https://github.com/jaegertracing/jaeger-demo/issues/95), together with bundle custody ([#71](https://github.com/jaegertracing/jaeger-demo/issues/71), [#72](https://github.com/jaegertracing/jaeger-demo/issues/72), [#73](https://github.com/jaegertracing/jaeger-demo/issues/73)) and the runtime decision in [#69](https://github.com/jaegertracing/jaeger-demo/issues/69).
+The maintainer ticked this phase's exit criteria on November 30, after phases 6 and 7 had started (see the note under them). The plan-and-apply bundle this phase was first written around is retired by [#95](https://github.com/jaegertracing/jaeger-demo/issues/95), together with bundle custody ([#71](https://github.com/jaegertracing/jaeger-demo/issues/71), [#72](https://github.com/jaegertracing/jaeger-demo/issues/72), [#73](https://github.com/jaegertracing/jaeger-demo/issues/73)) and the runtime decision in [#69](https://github.com/jaegertracing/jaeger-demo/issues/69).
 
 Issues: [jaeger-demo#1](https://github.com/jaegertracing/jaeger-demo/issues/1).
 
@@ -133,12 +133,12 @@ Deliverables:
 
 Exit criteria:
 
-- [ ] All local/kind/schema/render/equivalence checks pass, including unchanged adoption identities and pod templates
-- [ ] Last release-writer Helm major established; digest support confirmed; preliminary inventory gaps resolved
+- [x] All local/kind/schema/render/equivalence checks pass, including unchanged adoption identities and pod templates (November 30, `jkowall`: every check passed on `main` at the adoption commit `b32f185`)
+- [x] Last release-writer Helm major established; digest support confirmed; preliminary inventory gaps resolved (November 30, `jkowall`: the adoption records name Helm v4.3.2, digest support first ran in production on November 25, in phase 7, and the live drift report found nothing unexplained)
 - [x] Runbook commands validated and adoption/rollback rehearsed; reviewed PR merged to main (November 30, `jkowall`: validated and rehearsed on kind, the adoption steps also run in production; the recovery, rollback, StatefulSet repair and de-adoption steps have no production run)
-- [ ] Automatic apply remains disabled; manual adoption configuration commit pinned
+- [x] Automatic apply remains disabled; manual adoption configuration commit pinned (November 30, `jkowall`: true when phase 6 started on November 25, with the schedule paused and `b32f185` pinned; the schedule was enabled again in phase 7)
 
-These criteria were not recorded as met before phase 6 started on November 25. Evidence that bears on them: every check above passed on `main` at the adoption commit `b32f185`, including the runbook rehearsal of [#156](https://github.com/jaegertracing/jaeger-demo/pull/156); the adoption records name Helm v4.3.2; the live drift report found nothing unexplained; the schedule was paused and the adoption commit pinned. Digest support first ran in production on November 25, in phase 7. The maintainer ticked the runbook criterion on November 30 ([runbook acceptance evidence](#current-evidence-and-unresolved-gates)). The other three boxes stay unticked until a maintainer reviews them.
+These criteria were not recorded as met before phase 6 started on November 25. Evidence that bears on them: every check above passed on `main` at the adoption commit `b32f185`, including the runbook rehearsal of [#156](https://github.com/jaegertracing/jaeger-demo/pull/156); the adoption records name Helm v4.3.2; the live drift report found nothing unexplained; the schedule was paused and the adoption commit pinned. Digest support first ran in production on November 25, in phase 7. The maintainer (`jkowall`) ticked all four on November 30, on this evidence and the [runbook acceptance](#current-evidence-and-unresolved-gates) decision. They were ticked after phase 6 and the phase 7 steps had run, not before them.
 
 ### 6. Manual helmfile adoption
 
@@ -344,5 +344,5 @@ Exit criteria:
 - Runbook acceptance, November 29 ([#74](https://github.com/jaegertracing/jaeger-demo/issues/74)), a decision with no production step:
   - The maintainer (`jkowall`) decided to close #74 without a production walk-through of the steps of the [Helmfile adoption](cutover.md#helmfile-adoption) runbook that follow adoption: [failed](cutover.md#recover-a-failed-release) and [pending](cutover.md#recover-a-pending-release) release recovery, [rollback to a recorded revision](cutover.md#roll-back-to-a-recorded-revision), [StatefulSet repair](cutover.md#repair-an-immutable-statefulset-field) and [de-adoption](cutover.md#de-adopt-companion-releases). The reason given: the adopted demo is already working.
   - Those steps have run only in the kind rehearsal of the `operations` CI job, which is credential-free and proves nothing about production. No marked block of those sections is recorded as run against the production cluster, so their first production use would be in an incident.
-  - Of the acceptance in #74, the rehearsal passes in CI from the documented commands. "A maintainer walks the runbook once" is met for the adoption steps by the November 26 decision above, and is waived for the remaining steps by this one. On November 30 the maintainer ticked the phase 5 runbook exit criterion on this basis. The other three phase 5 exit criteria stay unticked.
+  - Of the acceptance in #74, the rehearsal passes in CI from the documented commands. "A maintainer walks the runbook once" is met for the adoption steps by the November 26 decision above, and is waived for the remaining steps by this one. On November 30 the maintainer ticked the phase 5 runbook exit criterion on this basis, and the other three phase 5 exit criteria on the evidence noted beside each.
 - Add delivering PR links, merged commits and evidence as phases complete. Do not mark planned work complete.

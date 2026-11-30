@@ -137,6 +137,7 @@ run_jaeger_deploy() {
     check_handover() { :; }
     cleanup() { :; }
     require_opensearch_credentials() { :; }
+    check_bootstrap_requirements() { :; }
     create_opensearch_credentials() { :; }
     clone_jaeger_v2() { :; }
     verified_chart() { printf "/verified/%s-%s.tgz" "$1" "$2"; }
@@ -329,8 +330,32 @@ testCleanInstallRecreatesTheCredentialsBetweenCleanupAndTheReleases() {
   output=$(run_with_credentials clean all absent)
   assertEquals "clean install with stubs should succeed" 0 "$?"
   assertNotContains "a clean install creates the Secrets instead of requiring them" "$output" "read "
-  assertEquals "write cleanup|write namespace opensearch|write namespace jaeger|python3 scripts/demo/opensearch_security.py bootstrap --context fixture-context|write helm upgrade opensearch" \
-    "$(grep -E '^(write cleanup|write namespace|python3 .*opensearch_security|write helm)' <<<"$output" | head -n 5 | paste -sd'|' -)"
+  # The requirements are checked before anything is deleted.
+  assertEquals "python3 scripts/demo/opensearch_security.py requirements|write cleanup|write namespace opensearch|write namespace jaeger|python3 scripts/demo/opensearch_security.py bootstrap --context fixture-context|write helm upgrade opensearch" \
+    "$(grep -E '^(write cleanup|write namespace|python3 .*opensearch_security|write helm)' <<<"$output" | head -n 6 | paste -sd'|' -)"
+}
+
+testCleanInstallChecksTheBootstrapRequirementsBeforeItDeletesAnything() {
+  local output
+  output=$(bash -c '
+    source "$1"
+    MODE=clean
+    DEPLOY_SCOPE=all
+    log() { :; }
+    need() { :; }
+    check_cluster() { :; }
+    check_handover() { :; }
+    prepare_verified_charts() { :; }
+    cleanup() { printf "unsafe cleanup\n"; }
+    helm() { printf "unsafe helm %s\n" "$*"; }
+    kubectl() { printf "unsafe kubectl %s\n" "$*"; }
+    python3() { printf "python3 %s\n" "${*#"$SCRIPT_DIR/../../"}"; return 1; }
+    main
+  ' _ "$SCRIPT" 2>&1)
+  assertNotEquals "a clean install must stop without the bootstrap requirements" 0 "$?"
+  assertContains "$output" "python3 scripts/demo/opensearch_security.py requirements"
+  assertContains "$output" "nothing was deleted"
+  assertNotContains "$output" "unsafe "
 }
 
 testCleanInstallStopsWhenTheCredentialsCannotBeCreated() {
@@ -457,6 +482,7 @@ run_with_chart_helper() {
     clone_jaeger_v2() { printf "jaeger chart prepared\n"; }
     cleanup() { printf "unsafe cleanup\n"; }
     require_opensearch_credentials() { :; }
+    check_bootstrap_requirements() { :; }
     create_opensearch_credentials() { :; }
     bash() { printf "unsafe bash %s\n" "$*"; }
     kubectl() { printf "unsafe kubectl %s\n" "$*"; }

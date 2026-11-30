@@ -112,9 +112,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   administrator creates the Secrets first with
   `scripts/demo/opensearch_security.py bootstrap`, and a deployment refuses
   before its first change while one is absent. `stack_health.py` attempts an
-  anonymous write on every OTel check and requires the refusal. One Dashboards
-  route still stores usage counters for a visitor
-  ([OpenSearch credentials](docs/releases.md#opensearch-credentials))
+  anonymous write on every OTel check and requires the refusal. `rotate`
+  replaces an account's password. One Dashboards route still stores usage
+  counters for a visitor
+  ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220))
   ([#217](https://github.com/jaegertracing/jaeger-demo/pull/217),
   refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 - Jaeger and its index cleaner in the OTel demo now present credentials to

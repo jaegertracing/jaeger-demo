@@ -96,7 +96,9 @@ a password Secret per internal user, the internal users with their hashes, and t
 transport certificates. A cluster administrator runs `bootstrap --context <context>`
 once; `status` reports which Secrets and keys exist; `apply` sends the reviewed roles
 and role mappings to a running cluster
-([changing the security policy](../../docs/releases.md#changing-the-security-policy)).
+([changing the security policy](../../docs/releases.md#changing-the-security-policy));
+`rotate --user <account>` replaces one account's password in the cluster, its Secret
+and the internal users file together; `requirements` checks the local tools.
 It prints names and HTTP statuses only, never a value, and no workflow runs it.
 
 `opensearch_reset.py` is the manual

@@ -527,7 +527,7 @@ selects a namespace, a Pod, a workload or an index.
 
 | Resource | What the reset does |
 | --- | --- |
-| Pod `opensearch/opensearch-cluster-single-0`, container `opensearch` | Sends requests to the engine on `localhost:9200` as the `demo-operator` user, whose credentials `curl` reads from a file mounted in that container ([OpenSearch credentials](#opensearch-credentials)). That user can delete the daily `jaeger-main` trace indices and nothing else |
+| Pod `opensearch/opensearch-cluster-single-0`, container `opensearch` | Sends requests to the engine on `localhost:9200` as the `demo-operator` user, whose credentials `curl` reads from a file mounted in that container ([OpenSearch credentials](#opensearch-credentials)). That user's role allows deletion only for index names of the form in the next row, so a rollover index or another name is refused by OpenSearch as well as skipped by the script |
 | Indices named `jaeger-main-jaeger-span-<date>`, `-service-`, `-dependencies-` and `-sampling-<date>`, with the date as `YYYY-MM-DD` | Deletes each one by its exact name, one request per index |
 | Deployment `jaeger/jaeger` | Restarts it and waits for the rollout |
 
@@ -694,6 +694,9 @@ Two more Secrets hold no account: `opensearch/opensearch-internal-users`
 `node-key.pem`). The transport layer requires TLS once the plugin is enabled,
 also on one node. The REST port (9200) stays plain HTTP inside the cluster and
 has no public route, so the passwords cross the cluster network unencrypted.
+That is a recorded exception to the execution contract
+([docs/MIGRATION.md](MIGRATION.md#execution-contract)) until
+[#219](https://github.com/jaegertracing/jaeger-demo/issues/219) adds TLS there.
 
 - **Where the values live.** Only in those Secrets. They are in no file of this
   repository, no Helm release and no rendered manifest. The roles, the role
@@ -711,8 +714,11 @@ has no public route, so the passwords cross the cluster network unencrypted.
   It creates each absent Secret: a random password per account, the internal
   users with a bcrypt hash of each, and a new CA with one node certificate valid
   for ten years. It hashes with the security plugin's own tool in a one-off Pod
-  of the pinned OpenSearch image in the `opensearch` namespace, which reads the
-  passwords on standard input. No value is printed, passed on a command line or
+  in the `opensearch` namespace, which reads the passwords on standard input.
+  The Pod runs the image of the OpenSearch StatefulSet, or, before one exists,
+  the application version of the pinned chart. It needs `openssl`, PyYAML and,
+  for that second case, `helm`; `requirements` in place of `bootstrap` checks
+  them without a cluster. No value is printed, passed on a command line or
   written to a file. An existing Secret is kept, so a second run changes
   nothing, and an existing `jaeger` password is hashed, not replaced. `status`
   in place of `bootstrap` reports `present`, `absent` or `incomplete` from the
@@ -742,7 +748,10 @@ has no public route, so the passwords cross the cluster network unencrypted.
   counters with the server's own identity (`kibanaserver`), and no Dashboards
   setting removes the route. A visitor can add small counter documents, under
   names the visitor chooses, to the Dashboards index. It cannot change or delete
-  an object, and the trace indices are unaffected.
+  an object, and the trace indices are unaffected. The maintainer accepted this
+  for [#42](https://github.com/jaegertracing/jaeger-demo/issues/42) on November
+  30, 2026; [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)
+  tracks refusing the route at the public boundary.
 
 ### Enabling the security plugin
 
@@ -760,13 +769,32 @@ start is one deployment:
    anonymous write. Also run the visitor checks of
    [Verifying the deployment](../examples/otel-demo/README.md#verifying-the-deployment).
 
-To go back, roll `opensearch` and `opensearch-dashboards` back to the
-`revisionBefore` of that run's record
-([roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision))
-and revert the change on `main`. The application version does not change, so
-this is not a downgrade. The plugin's index, `.opendistro_security`, stays in the
-cluster; with the plugin disabled it is an ordinary index that holds the
-password hashes and has no public route.
+Going back needs an order, because with the plugin disabled its index,
+`.opendistro_security`, is an ordinary index. An unsecured Dashboards would let
+any visitor read the password hashes in it and change the role mappings, and a
+later secured start would load that index, not the reviewed policy. So the index
+is deleted while no visitor can reach OpenSearch:
+
+1. Pause the schedule. Roll `opensearch` back to the `revisionBefore` of the
+   run's record
+   ([roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)).
+   The application version does not change, so this is not a downgrade.
+   Dashboards still has the secured configuration and cannot sign in to an
+   unsecured OpenSearch, so the public route serves nothing.
+2. Delete the index from inside the OpenSearch container, as the cluster
+   administrator, and check that it is gone:
+
+   ```bash
+   kubectl -n opensearch exec opensearch-cluster-single-0 -c opensearch -- \
+     curl -fsS -X DELETE 'http://localhost:9200/.opendistro_security'
+   ```
+
+3. Only then roll `opensearch-dashboards` back to its `revisionBefore`, and
+   revert the change on `main` before the schedule is enabled again.
+
+A later attempt then starts from the reviewed policy and the Secrets again,
+because the plugin initializes an index that does not exist. This order has not
+been rehearsed; the kind rehearsal covers the change forward only.
 
 ### Changing the security policy
 
@@ -791,15 +819,28 @@ in the PR which edits need this step.
 
 ### Replacing the credentials
 
-No command replaces a password in place. `bootstrap` refuses to create a new
-password for an account while the internal users exist, because the stored hash
-would not match it. Until that is automated, replacing a password is an
-administrator procedure through the security REST API (`PUT
-_plugins/_security/api/internalusers/<user>` as `security-admin`), followed by
-replacing the account's Secret with the same value and restarting its reader.
-Record it in the release record. The certificates are independent of the
-accounts: delete `opensearch-security-certs`, run `bootstrap`, and restart the
-OpenSearch Pod during a paused schedule.
+An administrator replaces one account's password with
+
+```bash
+python3 scripts/demo/opensearch_security.py rotate --context <kubeconfig-context> --user <account>
+```
+
+for `jaeger`, `kibanaserver`, `workspace-bootstrap`, `demo-operator` or
+`security-admin`. It hashes a new random password, sends the hash to the
+security REST API as `security-admin`, then replaces the account's Secret and
+the account's hash in `opensearch-internal-users`, so that a later first start
+of the plugin would load the same password. If a Secret cannot be replaced
+after the cluster accepted the hash, it puts the previous hash back and says
+whether that worked. It prints what to restart: the Jaeger Deployment for
+`jaeger`, the Dashboards Deployment for `kibanaserver`, and nothing for the
+accounts whose readers take the mounted file on every request. Pause the
+schedule for `jaeger` and `kibanaserver`, because the old password stops working
+at once and the reader fails until its restart. `bootstrap` never replaces a
+password: it refuses to create one for an account whose hash already exists.
+
+The certificates are independent of the accounts: delete
+`opensearch-security-certs`, run `bootstrap`, and restart the OpenSearch Pod
+during a paused schedule.
 
 ## Helmfile engine
 

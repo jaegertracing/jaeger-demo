@@ -78,6 +78,20 @@ def evidence_ready_at(since):
     return datetime.fromtimestamp(first + STEP_SECONDS, timezone.utc)
 
 
+def anonymous_refusal(error):
+    """Whether a 403 is OpenSearch refusing the anonymous user a write, answered by the Dashboards host itself."""
+    answered = urllib.parse.urlsplit(error.url or "")
+    expected = urllib.parse.urlsplit(DASHBOARDS)
+    if (answered.scheme, answered.netloc) != (expected.scheme, expected.netloc):
+        return False
+    try:
+        message = json.loads(error.read(65536)).get("message", "")
+    except (ValueError, AttributeError, OSError):
+        return False
+    return (isinstance(message, str) and message.startswith("no permissions for [indices:data/write/")
+            and "User [name=opendistro_security_anonymous," in message)
+
+
 def fetch(url, *, timeout=15, post=None):
     """The body of a 200 answer from the same host. With post, send that JSON body as a Dashboards write."""
     headers = {"User-Agent": "Jaeger-demo-release-verification"}
@@ -194,12 +208,14 @@ def check(stack, read=fetch, *, tracking=None, since=None):
         if dashboards["status"]["overall"]["state"] != "green":
             raise ValueError("OpenSearch Dashboards is unhealthy")
         # Without a session the answer is 401, and a write that is accepted answers 200: both fail.
-        refusal = None
+        # So does a 403 from anything but OpenSearch, such as the ingress or another host: only
+        # OpenSearch's own permission error for the anonymous user proves the role refused it.
+        refused = False
         try:
             read(WRITE_PROBE, post=WRITE_PROBE_BODY)
         except urllib.error.HTTPError as error:
-            refusal = error.code
-        if refusal != 403:
+            refused = error.code == 403 and anonymous_refusal(error)
+        if not refused:
             raise ValueError("The public OpenSearch Dashboards did not refuse an anonymous write")
     catalog = json.loads(read(base + "/api/v3/services"))
     services = catalog.get("services", [])

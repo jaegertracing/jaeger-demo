@@ -17,6 +17,7 @@ It is driven by `deploy-all.sh`, which supports both clean installs and upgrades
 - Kubernetes cluster reachable via `kubectl`
 - Install `bash`, `git`, `curl`, `kubectl`, `helm`, `python3` and `jq`. The deployment script uses Python to verify each chart archive against `scripts/demo/chart-archives.lock.json` before the first cluster change, and volume expansion and the structured diagnostics use jq.
 - Network access to Helm repositories
+- For `clean` installs and for creating the [OpenSearch credentials](#opensearch-credentials): Python with PyYAML, and `openssl`. `./deploy-all.sh clean` checks them before it deletes anything.
 
 ## Quick start
 - Upgrade (default). Without a scope it deploys the `jaeger` scope only (Jaeger
@@ -73,7 +74,8 @@ see [OpenSearch credentials](#opensearch-credentials).
     console and Index Management stay disabled. One route is not covered:
     `POST /api/ui_metric/report` stores usage counters with the Dashboards
     server's own identity, so a visitor can add counter documents to the
-    Dashboards index (see [OpenSearch credentials](#opensearch-credentials)).
+    Dashboards index
+    ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
     The Dashboards container is Ready only when its status API
     (`/api/status` on port 5601) answers 200. While Dashboards starts, a
     placeholder server on that port answers every path with 503, so the
@@ -294,10 +296,10 @@ reference those Secrets and cannot start without them.
 | Reader | OpenSearch user | What it may do |
 | --- | --- | --- |
 | A visitor of the public Dashboards | anonymous | Read the Jaeger trace indices and the Dashboards saved objects |
-| Jaeger and its index cleaner | `jaeger` | Read, write and delete the `jaeger-main` and `jaeger-archive` indices and their templates |
+| Jaeger and its index cleaner | `jaeger` | Read, write and delete the `jaeger-main` and `jaeger-archive` indices; read and install index templates |
 | The Dashboards server | `kibanaserver` | Maintain the Dashboards index |
 | The `workspace-bootstrap` sidecar | `workspace-bootstrap` | Write the Dashboards saved objects |
-| `verify_trace.py`, `opensearch_reset.py`, `opensearch-expand-volume.sh` | `demo-operator` | Read health, versions and listings; delete the daily `jaeger-main` trace indices |
+| `verify_trace.py`, `opensearch_reset.py`, `opensearch-expand-volume.sh` | `demo-operator` | Read health, versions and listings; delete only the daily `jaeger-main` trace indices of the four families |
 | An administrator applying a policy change | `security-admin` | Everything. No Pod holds its credentials |
 
 On the hosted demo a cluster administrator creates the Secrets once
@@ -320,14 +322,16 @@ own cluster:
   Secrets with them, then creates the namespaces and the Secrets again before it
   installs anything. It needs no separate step.
 
-The REST port (9200) is plain HTTP inside the cluster and has no public route.
+The REST port (9200) is plain HTTP inside the cluster and has no public route
+([#219](https://github.com/jaegertracing/jaeger-demo/issues/219) tracks TLS).
 Port 9200 through `start-port-forward.sh` now needs credentials.
 
 **Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage counters
 with the server's own identity, and no Dashboards setting removes the route. A
 visitor can therefore add small counter documents, under names the visitor
 chooses, to the Dashboards index. A visitor cannot change or delete anything
-with it, and the trace indices are unaffected.
+with it, and the trace indices are unaffected
+([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 
 ### OpenSearch disk alerts
 

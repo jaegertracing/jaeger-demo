@@ -12,6 +12,9 @@ certificates. A Secret that exists is kept, so a second run changes nothing.
 `status` reports which Secrets exist. `apply` sends the reviewed roles and role mappings of
 examples/otel-demo/opensearch-values.yaml to a running cluster, which loads those files by
 itself only on its first secured start (docs/releases.md#changing-the-security-policy).
+`rotate --user <name>` replaces one account's password in the running cluster, in its Secret
+and in the internal users file (docs/releases.md#replacing-the-credentials). `requirements`
+checks what `bootstrap` needs on this machine and touches no cluster.
 
 No value is printed, passed on a command line or left in a file: every Secret and every
 request body goes to kubectl on standard input, and the output names Secrets, keys, roles and
@@ -25,8 +28,10 @@ import json
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -37,7 +42,8 @@ import chart_archives
 ROOT = Path(__file__).resolve().parents[2]
 VALUES = ROOT / "examples/otel-demo/opensearch-values.yaml"
 NAMESPACE = "opensearch"
-POD = "opensearch-cluster-single-0"
+STATEFULSET = "opensearch-cluster-single"
+POD = STATEFULSET + "-0"
 CONTAINER = "opensearch"
 API = "http://localhost:9200/"
 IMAGE = "docker.io/opensearchproject/opensearch"
@@ -143,9 +149,31 @@ def stored_password(run, context, account):
     return value
 
 
-def hash_passwords(context, passwords, run=kubectl, version=None, sleep=time.sleep):
+def chart_app_version(chart, variable, pull=chart_archives.pull):
+    """The application version of a pinned chart, read from its archive after the lock verified it."""
+    with tempfile.TemporaryDirectory() as temp:
+        archive = pull(chart, chart_archives.pin(ROOT, variable), temp)
+        with tarfile.open(archive) as bundle:
+            metadata = yaml.safe_load(bundle.extractfile(chart + "/Chart.yaml").read())
+    version = str(metadata.get("appVersion") or "")
+    if not re.fullmatch(chart_archives.VERSION, version):
+        raise Refused(f"The {chart} chart archive names no application version")
+    return version
+
+
+def hash_image(context, run=kubectl, app_version=None):
+    """The image whose tool hashes the passwords: the one the StatefulSet runs, else the pinned chart's."""
+    live = run(context, ["-n", NAMESPACE, "get", "statefulset", STATEFULSET, "--ignore-not-found", "-o",
+                         'jsonpath={.spec.template.spec.containers[?(@.name=="' + CONTAINER + '")].image}']).strip()
+    if live:
+        return live
+    # A chart release can repackage an unchanged application, so the chart version is not the image tag.
+    return IMAGE + ":" + (app_version or (lambda: chart_app_version("opensearch", "OPENSEARCH_CHART_VERSION")))()
+
+
+def hash_passwords(context, passwords, run=kubectl, image=None, sleep=time.sleep):
     """bcrypt hashes from the security plugin's own tool, in a one-off Pod that reads standard input."""
-    version = version or chart_archives.pin(ROOT, "OPENSEARCH_CHART_VERSION")
+    image = image or hash_image(context, run)
     name = "opensearch-security-hash-" + secrets.token_hex(4)
     # A namespace created a moment ago has no default ServiceAccount yet, and a Pod needs one.
     for attempt in range(30):
@@ -157,7 +185,7 @@ def hash_passwords(context, passwords, run=kubectl, version=None, sleep=time.sle
     try:
         # The image pull can outlast kubectl's default one-minute wait for the Pod.
         output = run(context, ["-n", NAMESPACE, "run", name, "--rm", "-i", "--quiet", "--restart=Never",
-                               "--pod-running-timeout=10m", "--image=" + IMAGE + ":" + version,
+                               "--pod-running-timeout=10m", "--image=" + image,
                                "--image-pull-policy=IfNotPresent", "--command", "--", "bash", "-c", HASH_SCRIPT],
                      "".join(p + "\n" for p in passwords))
     finally:
@@ -173,7 +201,8 @@ def internal_users(hashes):
     """The internal_users.yml of the security plugin for {user: hash}."""
     document = {"_meta": {"type": "internalusers", "config_version": 2}}
     for account in ACCOUNTS:
-        document[account.user] = {"hash": hashes[account.user], "reserved": account.user == "kibanaserver",
+        # Not reserved: the security REST API refuses to change a reserved user, which rotate needs.
+        document[account.user] = {"hash": hashes[account.user], "reserved": False,
                                   "description": "Read by " + account.reader}
     return yaml.safe_dump(document, sort_keys=False)
 
@@ -266,8 +295,7 @@ def apply(context, run=kubectl, values=VALUES):
                 # The API refuses to change a reserved entry, such as the Dashboards server's own mapping.
                 results.append((collection, name, "reserved, not sent"))
                 continue
-            status = run(context, ["-n", NAMESPACE, "exec", "-i", POD, "-c", CONTAINER, "--", "curl", "-K", "-"],
-                         curl_config(admin.user, password, "PUT", f"_plugins/_security/api/{collection}/{name}", body)).strip()
+            status = request(context, run, admin.user, password, "PUT", f"_plugins/_security/api/{collection}/{name}", body)
             results.append((collection, name, status))
     failed = [f"{collection}/{name} ({status})" for collection, name, status in results
               if status not in ("200", "201", "reserved, not sent")]
@@ -276,19 +304,93 @@ def apply(context, run=kubectl, values=VALUES):
     return results
 
 
+def request(context, run, user, password, method, path, body):
+    """One request to the engine from inside its Pod; returns the HTTP status."""
+    return run(context, ["-n", NAMESPACE, "exec", "-i", POD, "-c", CONTAINER, "--", "curl", "-K", "-"],
+               curl_config(user, password, method, path, body)).strip()
+
+
+def rotate(context, user, run=kubectl, new_password=lambda: secrets.token_urlsafe(32), hasher=None):
+    """Replace one account's password: in the running cluster, in its Secret and in the internal users file.
+
+    The internal users Secret is what a later first start would load, so it must follow the live
+    index. Returns what the administrator restarts for the reader to pick the new value up.
+    """
+    account = next((a for a in ACCOUNTS if a.user == user), None)
+    if account is None:
+        raise Refused("Unknown account; choose one of " + ", ".join(a.user for a in ACCOUNTS))
+    missing = sorted(key for key, state in states(run, context).items() if state != "present")
+    if missing:
+        raise Refused("Secret %s/%s is not present; run bootstrap first" % missing[0])
+    admin = next(a for a in ACCOUNTS if a.user == "security-admin")
+    admin_password = stored_password(run, context, admin)
+    users_text = base64.b64decode(run(context, ["-n", NAMESPACE, "get", "secret", USERS[0], "-o",
+                                                "jsonpath={.data." + USERS[1][0].replace(".", "\\.") + "}"])).decode()
+    users = yaml.safe_load(users_text)
+    previous = dict(users[account.user])
+    password = new_password()
+    replacement = (hasher or (lambda values: hash_passwords(context, values, run)))([password])[0]
+
+    def stored(entry):
+        return {"hash": entry["hash"], "description": entry.get("description", "")}
+
+    path = "_plugins/_security/api/internalusers/" + account.user
+    status = request(context, run, admin.user, admin_password, "PUT", path, stored(dict(previous, hash=replacement)))
+    if status not in ("200", "201"):
+        raise Refused(f"The security API refused the new password of {account.user} ({status}); nothing was changed")
+    # From here the cluster expects the new password. If a Secret cannot follow, put the old hash back.
+    current_admin = password if account is admin else admin_password
+    try:
+        users[account.user]["hash"] = replacement
+        for namespace, name, data in ((account.namespace, account.secret, account_data(account, password, new_password)),
+                                      (NAMESPACE, USERS[0], {USERS[1][0]: yaml.safe_dump(users, sort_keys=False)})):
+            run(context, ["replace", "-f", "-"], json.dumps(manifest(namespace, name, data)))
+    except Refused:
+        restored = request(context, run, admin.user, current_admin, "PUT", path, stored(previous))
+        raise Refused(f"A Secret of {account.user} could not be replaced; the previous password was "
+                      + ("restored" if restored in ("200", "201") else "NOT restored: repair it before anything restarts")) from None
+    return RESTART[account.user]
+
+
+# What reads each account's Secret only at start, and so needs a restart after rotate.
+RESTART = {
+    "jaeger": "kubectl -n jaeger rollout restart deployment/jaeger (the index cleaner reads it at its next run)",
+    "kibanaserver": "kubectl -n opensearch rollout restart deployment/opensearch-dashboards",
+    "workspace-bootstrap": "nothing: the sidecar reads its mounted file on every request",
+    "demo-operator": "nothing: the scripts read the mounted file on every request",
+    "security-admin": "nothing: no Pod holds it",
+}
+
+
+def requirements(which=shutil.which):
+    """What bootstrap needs on this machine besides kubectl. Importing this module already proved PyYAML."""
+    return [tool for tool in ("openssl", "helm") if which(tool) is None]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("bootstrap", "status", "apply"))
-    parser.add_argument("--context", required=True, help="the kubeconfig context to act on; never the current one by default")
+    parser.add_argument("command", choices=("bootstrap", "status", "apply", "rotate", "requirements"))
+    parser.add_argument("--context", default="", help="the kubeconfig context to act on; never the current one by default")
+    parser.add_argument("--user", help="for rotate: the account whose password to replace")
     args = parser.parse_args(argv)
+    if args.command == "requirements":
+        absent = requirements()
+        if absent:
+            print("Missing: " + ", ".join(absent), file=sys.stderr)
+        return 1 if absent else 0
     if not args.context.strip():
         # kubectl would fall back to the current context, which may be another cluster.
         parser.error("--context must name a kubeconfig context")
+    if (args.command == "rotate") != bool(args.user):
+        parser.error("--user is required for rotate and for nothing else")
     readers = {(namespace, name): (keys, reader) for namespace, name, keys, reader in secret_rows()}
     try:
         if args.command == "apply":
             for collection, name, status in apply(args.context):
                 print(f"{status}: {collection}/{name}")
+            return 0
+        if args.command == "rotate":
+            print(f"Replaced the password of {args.user}. Restart: {rotate(args.context, args.user)}")
             return 0
         rows = bootstrap(args.context) if args.command == "bootstrap" else states(kubectl, args.context)
     except Refused as error:

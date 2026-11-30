@@ -23,6 +23,7 @@ DASHBOARDS = yaml.safe_load((ROOT / "examples/otel-demo/opensearch-dashboard-val
 SECRETS = [(namespace, name) for namespace, name, _keys, _reader in security.secret_rows()]
 USERS = ("opensearch", "opensearch-internal-users")
 CERTIFICATES = ("opensearch", "opensearch-security-certs")
+IMAGE = "docker.io/opensearchproject/opensearch:3.10.0"
 FAKE_CERTIFICATES = {"root-ca.pem": b"fixture-ca-bytes", "node.pem": b"fixture-certificate-bytes",
                      "node-key.pem": b"fixture-private-key-bytes"}
 
@@ -36,6 +37,7 @@ class Cluster:
 
     def __init__(self, secrets=None, api_status="200"):
         self.secrets, self.calls, self.requests, self.api_status = dict(secrets or {}), [], [], api_status
+        self.unreplaceable, self.image = set(), ""
 
     def __call__(self, context, args, body=None):
         self.calls.append((context, list(args), body))
@@ -46,16 +48,25 @@ class Cluster:
                 raise security.Refused("kubectl create failed")
             self.secrets[key] = obj["data"]
             return ""
+        if args[:2] == ["replace", "-f"]:
+            obj = json.loads(body)
+            key = (obj["metadata"]["namespace"], obj["metadata"]["name"])
+            if key not in self.secrets or key in self.unreplaceable:
+                raise security.Refused("kubectl replace failed")
+            self.secrets[key] = obj["data"]
+            return ""
         if "exec" in args:
             self.requests.append(body)
             return self.api_status
+        if "statefulset" in args:
+            return self.image
         namespace, name, output = args[1], args[4], args[-1]
         data = self.secrets.get((namespace, name))
         if output == "jsonpath={.metadata.name}":
             return name if data is not None else ""
         if output == security.KEY_NAMES:
             return "".join(key + "\n" for key, value in data.items() if value)
-        return data[re.fullmatch(r"jsonpath=\{\.data\.(\w+)\}", output).group(1)]
+        return data[re.fullmatch(r"jsonpath=\{\.data\.([\w\\.]+)\}", output).group(1).replace("\\", "")]
 
     def creates(self):
         return [json.loads(body) for _context, args, body in self.calls if args[:1] == ["create"]]
@@ -122,7 +133,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual({"type": "internalusers", "config_version": 2}, document.pop("_meta"))
         self.assertEqual([account.user for account in security.ACCOUNTS], list(document))
         self.assertEqual(fake_hashes(seen), [document[account.user]["hash"] for account in security.ACCOUNTS])
-        self.assertEqual([True], [entry["reserved"] for user, entry in document.items() if user == "kibanaserver"])
+        # A reserved user cannot be changed through the REST API, which rotate uses for every account.
+        self.assertEqual({False}, {entry["reserved"] for entry in document.values()})
         self.assertEqual(seen, [security.stored_password(cluster, "fixture", account) for account in security.ACCOUNTS])
         for password in seen:
             self.assertNotIn(password, text)
@@ -200,10 +212,10 @@ class HashAndCertificateTests(unittest.TestCase):
             return ""
 
         given = ["first-fixture-password", "second-fixture-password"]
-        self.assertEqual(fake_hashes(given), security.hash_passwords("fixture", given, run, version="3.10.0"))
+        self.assertEqual(fake_hashes(given), security.hash_passwords("fixture", given, run, image=IMAGE))
         (args, body), = [call for call in calls if "run" in call[0]]
         self.assertEqual("first-fixture-password\nsecond-fixture-password\n", body)
-        self.assertIn("--image=docker.io/opensearchproject/opensearch:3.10.0", args)
+        self.assertIn("--image=" + IMAGE, args)
         self.assertEqual(["--command", "--", "bash", "-c", security.HASH_SCRIPT], args[-5:])
         self.assertTrue({"--rm", "-i", "--restart=Never", "--pod-running-timeout=10m"} <= set(args))
         for value in given:
@@ -220,7 +232,7 @@ class HashAndCertificateTests(unittest.TestCase):
                 return "serviceaccount/default" if "serviceaccount" in args else output if "run" in args else ""
 
             with self.subTest(output), self.assertRaisesRegex(security.Refused, "one bcrypt hash per account"):
-                security.hash_passwords("fixture", ["a", "b"], run, version="3.10.0")
+                security.hash_passwords("fixture", ["a", "b"], run, image=IMAGE)
 
     def test_a_namespace_without_its_service_account_is_waited_for_then_refused(self):
         waits = []
@@ -230,19 +242,40 @@ class HashAndCertificateTests(unittest.TestCase):
             return ""
 
         with self.assertRaisesRegex(security.Refused, "no default ServiceAccount"):
-            security.hash_passwords("fixture", ["a"], run, version="3.10.0", sleep=waits.append)
+            security.hash_passwords("fixture", ["a"], run, image=IMAGE, sleep=waits.append)
         self.assertEqual(30, len(waits))
 
-    def test_the_hash_image_is_the_pinned_opensearch_version(self):
-        with patch.object(security.chart_archives, "pin", return_value="9.9.9") as pin:
-            def run(context, args, body=None):
-                if "run" in args:
-                    self.assertIn("--image=docker.io/opensearchproject/opensearch:9.9.9", args)
-                    return fake_hashes(["a"])[0]
-                return "serviceaccount/default"
+    def test_the_hash_image_is_the_running_one_or_the_pinned_charts_application_version(self):
+        cluster = Cluster()
+        cluster.image = "registry.example/opensearch:3.2.1@sha256:" + "a" * 64
+        self.assertEqual(cluster.image, security.hash_image("fixture", cluster, app_version=lambda: self.fail("not needed")))
+        cluster.image = ""
+        # Without a StatefulSet the tag is the chart's application version, never the chart version.
+        self.assertEqual("docker.io/opensearchproject/opensearch:3.2.0",
+                         security.hash_image("fixture", cluster, app_version=lambda: "3.2.0"))
+        read = [args for _context, args, _body in cluster.calls]
+        self.assertEqual(["-n", "opensearch", "get", "statefulset", "opensearch-cluster-single", "--ignore-not-found"], read[0][:6])
 
-            security.hash_passwords("fixture", ["a"], run)
-        pin.assert_called_once_with(security.ROOT, "OPENSEARCH_CHART_VERSION")
+    def test_the_application_version_comes_from_the_verified_chart_archive(self):
+        import tarfile
+        import tempfile
+
+        def pull(chart, version, destination, metadata):
+            self.assertEqual(("opensearch", security.chart_archives.pin(security.ROOT, "OPENSEARCH_CHART_VERSION")),
+                             (chart, version))
+            archive = Path(destination) / "chart.tgz"
+            with tempfile.TemporaryDirectory() as temp:
+                (Path(temp) / "Chart.yaml").write_text(yaml.safe_dump(metadata))
+                with tarfile.open(archive, "w:gz") as bundle:
+                    bundle.add(Path(temp) / "Chart.yaml", arcname="opensearch/Chart.yaml")
+            return str(archive)
+
+        chart = {"name": "opensearch", "version": "9.9.9", "appVersion": "3.2.0"}
+        self.assertEqual("3.2.0", security.chart_app_version(
+            "opensearch", "OPENSEARCH_CHART_VERSION", pull=lambda *args: pull(*args, chart)))
+        for broken in ({"name": "opensearch", "version": "9.9.9"}, dict(chart, appVersion="latest")):
+            with self.subTest(broken), self.assertRaisesRegex(security.Refused, "names no application version"):
+                security.chart_app_version("opensearch", "OPENSEARCH_CHART_VERSION", pull=lambda *args: pull(*args, broken))
 
     def test_certificates_are_a_new_ca_and_a_pkcs8_node_key_with_the_reviewed_subject(self):
         commands = []
@@ -306,6 +339,70 @@ class ApplyTests(unittest.TestCase):
         self.assertNotIn("data =", security.curl_config("user", "pass", "DELETE", "path", None))
 
 
+class RotateTests(unittest.TestCase):
+    def rotated(self, user, cluster=None, **overrides):
+        cluster = cluster or Cluster()
+        bootstrap(cluster)
+        before = {account.user: security.stored_password(cluster, "fixture", account) for account in security.ACCOUNTS}
+        cluster.calls.clear()
+        options = dict(run=cluster, new_password=iter(["n" * 43, "c" * 43]).__next__, hasher=lambda values: ["$2y$12$" + "h" * 53])
+        options.update(overrides)
+        return cluster, before, lambda: security.rotate("fixture", user, **options)
+
+    def test_a_rotation_changes_the_cluster_the_secret_and_the_internal_users_together(self):
+        for account in security.ACCOUNTS:
+            cluster, before, rotate = self.rotated(account.user)
+            with self.subTest(account.user):
+                self.assertEqual(security.RESTART[account.user], rotate())
+                # The running cluster first, as security-admin with the password it had before.
+                (request,) = cluster.requests
+                self.assertIn(f'url = "http://localhost:9200/_plugins/_security/api/internalusers/{account.user}"', request)
+                self.assertIn(f'user = "security-admin:{before["security-admin"]}"', request)
+                self.assertIn("$2y$12$" + "h" * 53, request)
+                self.assertNotIn("n" * 43, request)
+                # Then the account's Secret and the file a later first start would load.
+                self.assertEqual("n" * 43, security.stored_password(cluster, "fixture", account))
+                users = yaml.safe_load(cluster.value(USERS, "internal_users.yml"))
+                self.assertEqual("$2y$12$" + "h" * 53, users[account.user]["hash"])
+                for other in security.ACCOUNTS:
+                    if other is not account:
+                        self.assertEqual(before[other.user], security.stored_password(cluster, "fixture", other))
+                        self.assertNotEqual("$2y$12$" + "h" * 53, users[other.user]["hash"])
+                replaced = [json.loads(body)["metadata"]["name"] for _c, args, body in cluster.calls if args[:1] == ["replace"]]
+                self.assertEqual([account.secret, "opensearch-internal-users"], replaced)
+                for _context, args, _body in cluster.calls:
+                    self.assertNotIn("n" * 43, " ".join(args))
+
+    def test_a_refused_request_changes_no_secret(self):
+        cluster, before, rotate = self.rotated("jaeger", Cluster(api_status="403"))
+        secrets_before = dict(cluster.secrets)
+        with self.assertRaisesRegex(security.Refused, r"refused the new password of jaeger \(403\); nothing was changed"):
+            rotate()
+        self.assertEqual(secrets_before, cluster.secrets)
+
+    def test_a_secret_that_cannot_follow_puts_the_previous_hash_back(self):
+        for user, secret in (("jaeger", ("jaeger", "jaeger-opensearch-credentials")), ("security-admin", USERS)):
+            cluster, before, rotate = self.rotated(user)
+            cluster.unreplaceable.add(secret)
+            old_hash = yaml.safe_load(cluster.value(USERS, "internal_users.yml"))[user]["hash"]
+            with self.subTest(user), self.assertRaisesRegex(security.Refused, "the previous password was restored"):
+                rotate()
+            put, restore = cluster.requests
+            self.assertIn(old_hash, restore)
+            # After its own password changed, the administrator's restoring request uses the new one.
+            expected = "n" * 43 if user == "security-admin" else before["security-admin"]
+            self.assertIn(f'user = "security-admin:{expected}"', restore)
+
+    def test_an_unknown_account_or_an_incomplete_bootstrap_is_refused(self):
+        cluster = Cluster()
+        with self.assertRaisesRegex(security.Refused, "Unknown account"):
+            security.rotate("fixture", "admin", run=cluster)
+        with self.assertRaisesRegex(security.Refused, "is not present; run bootstrap first"):
+            security.rotate("fixture", "jaeger", run=cluster)
+        self.assertEqual([], cluster.requests)
+        self.assertEqual({account.user for account in security.ACCOUNTS}, set(security.RESTART))
+
+
 class CommandTests(unittest.TestCase):
     def test_the_commands_print_names_and_never_a_value(self):
         cluster = Cluster()
@@ -339,8 +436,25 @@ class CommandTests(unittest.TestCase):
             if args[:1] != ["create"] and "jsonpath={.data." not in args[-1]:
                 self.assertIsNone(body)
 
+    def test_requirements_names_what_is_missing_and_touches_no_cluster(self):
+        self.assertEqual(["openssl", "helm"], security.requirements(which=lambda tool: None))
+        self.assertEqual([], security.requirements(which=lambda tool: "/usr/bin/" + tool))
+        with patch.object(security, "requirements", return_value=["openssl"]), patch.object(security.subprocess, "run") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(1, security.main(["requirements"]))
+        self.assertIn("Missing: openssl", err.getvalue())
+        run.assert_not_called()
+
+    def test_rotate_needs_a_user_and_the_other_commands_take_none(self):
+        for argv in (["rotate", "--context", "fixture"], ["status", "--context", "fixture", "--user", "jaeger"]):
+            with self.subTest(argv), patch.object(security.subprocess, "run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                security.main(argv)
+            run.assert_not_called()
+
     def test_a_missing_or_empty_context_stops_before_any_kubectl_call(self):
-        for argv in (["bootstrap"], ["bootstrap", "--context", ""], ["status", "--context", "  "], ["apply", "--context", ""]):
+        for argv in (["bootstrap"], ["bootstrap", "--context", ""], ["status", "--context", "  "], ["apply", "--context", ""],
+                     ["rotate", "--user", "jaeger"]):
             with self.subTest(argv), patch.object(security.subprocess, "run") as run, \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 security.main(argv)
@@ -437,7 +551,13 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual([["jaeger-main-jaeger-*", "jaeger-archive-jaeger-*"]],
                          [entry["index_patterns"] for entry in roles["jaeger_storage"]["index_permissions"]])
         operator = {tuple(entry["index_patterns"]): entry["allowed_actions"] for entry in roles["demo_operator"]["index_permissions"]}
-        self.assertEqual({("*",): ["indices_monitor"], ("jaeger-main-jaeger-*",): ["indices:admin/delete"]}, operator)
+        daily = "/" + opensearch_reset.TRACE_INDEX.pattern.replace("(?:", "(") + "/"
+        self.assertEqual({("*",): ["indices_monitor"], (daily,): ["indices:admin/delete"]}, operator)
+        # Template permissions are cluster-wide, so Jaeger's role has none that deletes.
+        templates = [p for p in roles["jaeger_storage"]["cluster_permissions"] if "template" in p]
+        self.assertEqual(["indices:admin/template/get", "indices:admin/template/put",
+                          "indices:admin/index_template/get", "indices:admin/index_template/put"], templates)
+        self.assertEqual([], [p for p in roles["jaeger_storage"]["cluster_permissions"] if "*" in p or "delete" in p])
         self.assertEqual(["cluster_monitor"], roles["demo_operator"]["cluster_permissions"])
 
     def test_the_plugin_is_enabled_without_the_demo_configuration(self):

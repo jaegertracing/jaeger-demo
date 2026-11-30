@@ -474,6 +474,13 @@ require_opensearch_credentials() {
   fi
 }
 
+# The bootstrap needs PyYAML, openssl and helm. A clean install checks them
+# before it deletes anything, because it cannot finish without the bootstrap.
+check_bootstrap_requirements() {
+  python3 "$SCRIPT_DIR/../../scripts/demo/opensearch_security.py" requirements ||
+    err "A clean install needs python3 with PyYAML, openssl and helm for scripts/demo/opensearch_security.py bootstrap; nothing was deleted"
+}
+
 # A clean install has just deleted the opensearch and jaeger namespaces and the
 # Secrets with them. Only an administrator runs it, so it creates both
 # namespaces and the Secrets again before Helm installs anything. The bootstrap
@@ -680,6 +687,7 @@ main() {
   prepare_verified_charts
 
   if [[ "$MODE" == "clean" ]]; then
+    check_bootstrap_requirements
     cleanup
     create_opensearch_credentials
   else

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
+import io
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -38,9 +39,15 @@ DISPATCHED = b'{"Driver":"T727756C","ETA":120000000000}'
 REQUESTS_PER_RUN = {"oci": 9, "otel": 11}
 
 
-def refused_write():
+REFUSAL = ("no permissions for [indices:data/write/index] and User [name=opendistro_security_anonymous, "
+           "backend_roles=[opendistro_security_anonymous_backendrole], requestedTenant=null]")
+
+
+def refused_write(message=REFUSAL, url=None, code=403, body=None):
     """What OpenSearch answers through Dashboards when the anonymous visitor writes."""
-    return urllib.error.HTTPError(stack_health.WRITE_PROBE, 403, "Forbidden", None, None)
+    if body is None:
+        body = json.dumps({"statusCode": code, "error": "Forbidden", "message": message}).encode()
+    return urllib.error.HTTPError(url or stack_health.WRITE_PROBE, code, "Forbidden", None, io.BytesIO(body))
 
 
 def public_stack(stack, spans, metrics, functional=DISPATCHED):
@@ -369,11 +376,21 @@ class StackHealthTests(unittest.TestCase):
             return read
 
         def status(code):
-            return urllib.error.HTTPError(stack_health.WRITE_PROBE, code, "status", None, None)
+            return refused_write(code=code)
 
-        # Accepted, not signed in, missing route, conflict with an earlier accepted probe, server error.
+        other_user = REFUSAL.replace("opendistro_security_anonymous,", "jaeger,")
+        # Accepted, not signed in, missing route, conflict with an earlier accepted probe, server error,
+        # and a 403 that is not OpenSearch refusing the anonymous user: an ingress page, another host,
+        # a read permission, another user.
         for label, outcome in (("accepted", b'{"id":"jaeger-demo-read-only-probe"}'), ("no session", status(401)),
-                               ("not found", status(404)), ("conflict", status(409)), ("error", status(500))):
+                               ("not found", status(404)), ("conflict", status(409)), ("error", status(500)),
+                               ("ingress 403", refused_write(body=b"<html><h1>403 Forbidden</h1><hr>nginx</html>")),
+                               ("another host", refused_write(url="https://login.example.org/denied")),
+                               ("plain http", refused_write(url=stack_health.WRITE_PROBE.replace("https:", "http:"))),
+                               ("not a write", refused_write(REFUSAL.replace("data/write/index", "data/read/search"))),
+                               ("another user", refused_write(other_user)),
+                               ("no message", refused_write(body=b'{"statusCode":403}')),
+                               ("a list", refused_write(body=b"[]"))):
             with self.subTest(label), self.assertRaisesRegex(ValueError, "did not refuse an anonymous write"):
                 stack_health.check("otel", answering(outcome))
         # The OCI stack has no Dashboards, so it sends no write.

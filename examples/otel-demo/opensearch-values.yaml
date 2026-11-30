@@ -125,12 +125,17 @@ extraObjects:
             - index_patterns: [".kibana", ".kibana_*"]
               allowed_actions: [read]
         # Jaeger and its index cleaner (examples/otel-demo/jaeger-values.yaml).
+        # Template permissions are cluster-wide: OpenSearch cannot limit them
+        # to Jaeger's own templates. Jaeger reads and installs templates and
+        # never deletes one, so the role has no template deletion.
         jaeger_storage:
           cluster_permissions:
             - cluster_composite_ops
             - "cluster:monitor/main"
-            - "indices:admin/template/*"
-            - "indices:admin/index_template/*"
+            - "indices:admin/template/get"
+            - "indices:admin/template/put"
+            - "indices:admin/index_template/get"
+            - "indices:admin/index_template/put"
           index_permissions:
             - index_patterns: ["jaeger-main-jaeger-*", "jaeger-archive-jaeger-*"]
               allowed_actions: [crud, create_index, "indices:admin/get", "indices:admin/delete"]
@@ -144,14 +149,17 @@ extraObjects:
             - index_patterns: ["jaeger-main-jaeger-span-*"]
               allowed_actions: [read, "indices:admin/mappings/get"]
         # The operator scripts: health, versions and listings everywhere,
-        # deletion of the daily Jaeger trace indices only.
+        # deletion of the daily Jaeger trace indices only. The pattern is the
+        # regular expression opensearch_reset.TRACE_INDEX uses, so a rollover
+        # index or a lookalike name is outside the grant, not just outside
+        # what the script asks for.
         demo_operator:
           cluster_permissions:
             - cluster_monitor
           index_permissions:
             - index_patterns: ["*"]
               allowed_actions: [indices_monitor]
-            - index_patterns: ["jaeger-main-jaeger-*"]
+            - index_patterns: ["/jaeger-main-jaeger-(span|service|dependencies|sampling)-[0-9]{4}-[0-9]{2}-[0-9]{2}/"]
               allowed_actions: ["indices:admin/delete"]
       roles_mapping.yml: |
         _meta:

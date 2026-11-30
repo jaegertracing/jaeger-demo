@@ -2,14 +2,17 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rehearse the secured OpenSearch and its trace reset on disposable Kubernetes.
+"""Rehearse enabling the OpenSearch security plugin, and the trace reset, on disposable Kubernetes.
 
-Creates the credentials with opensearch_security.py bootstrap, then installs the
-pinned OpenSearch and Dashboards charts with the hosted demo's values and names,
-so the security plugin starts from the committed policy. It checks what each
-account may do on the REST port, that a visitor of Dashboards without a login can
-read the workspace and the spans and can write nothing, and that the reviewed
-policy can be applied again through the REST API.
+Installs the pinned OpenSearch chart as production runs it before this change,
+with the security plugin disabled, and writes indices to its data volume. It
+then creates the credentials with opensearch_security.py bootstrap and upgrades
+the same release in place with the hosted demo's committed values: the plugin
+starts from the committed policy, the data and the volume claim stay. It checks
+what each account may do on the REST port, that a visitor of Dashboards without
+a login can read the workspace and the spans and can write nothing, that the
+reviewed policy can be applied again through the REST API, and that replacing a
+password takes effect at once.
 
 It then binds a rehearsal user to the committed deployer roles and runs the reset
 as that user: the access check, a listing, the refusals and the deletion. A
@@ -18,6 +21,7 @@ last step, the fresh trace through Jaeger, is expected to fail; production prove
 """
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -46,9 +50,24 @@ OTHERS = [".rehearsal-kept", "jaeger-archive-jaeger-span-2026-01-01", "jaeger-ma
 TEMPLATE = "jaeger-main-jaeger-span"
 
 
+def unsecured_values():
+    """The OpenSearch values this change replaces: the committed ones with the security plugin disabled."""
+    values = yaml.safe_load((ROOT / "examples/otel-demo/opensearch-values.yaml").read_text())
+    for key in ("secretMounts", "extraVolumes", "extraVolumeMounts", "extraObjects"):
+        del values[key]
+    values["securityConfig"] = {"enabled": False}
+    values["extraEnvs"] = [{"name": "DISABLE_INSTALL_DEMO_CONFIG", "value": "true"},
+                           {"name": "DISABLE_SECURITY_PLUGIN", "value": "true"}]
+    values["config"] = {"opensearch.yml": "cluster.name: opensearch-cluster\nnetwork.host: 0.0.0.0\n"
+                                          "bootstrap.memory_lock: false\nplugins.security.disabled: true\n"}
+    return values
+
+
 def dashboards(helm, kubectl, temp):
     """Dashboards with the hosted demo's values: a visitor without a login reads and cannot write."""
     version = chart_archives.pin(ROOT, "OPENSEARCH_DASHBOARDS_CHART_VERSION")
+    # The status API reports the application version, which a chart release need not share.
+    application = security.chart_app_version("opensearch-dashboards", "OPENSEARCH_DASHBOARDS_CHART_VERSION")
     archive = subprocess.run([sys.executable, str(SCRIPTS / "chart_archives.py"), "pull", "opensearch-dashboards", version, temp],
                              text=True, check=True, capture_output=True).stdout.strip()
     subprocess.run(helm + ["install", "opensearch-dashboards", archive, "--namespace", reset.NAMESPACE,
@@ -75,12 +94,14 @@ def dashboards(helm, kubectl, temp):
 
     # The readiness probe and the public checks have no session.
     status = json.loads(curl(base + "/api/status"))
-    assert status["version"]["number"] == version, status["version"]
+    assert status["version"]["number"] == application, status["version"]
     assert curl("-o", "/dev/null", "-w", "%{http_code}", base + "/api/workspaces/observability") == "401"
-    # A browser without a session is signed in as the anonymous user and lands in the workspace.
-    landed = curl("-L", "--max-redirs", "8", "-b", jar, "-c", jar, "-o", "/dev/null", "-w", "%{http_code} %{url_effective}",
-                  base + "/")
-    assert landed.startswith("200 ") and "/w/observability/" in landed, landed
+    # A browser without a session is signed in as the anonymous user.
+    def land():
+        return curl("-L", "--max-redirs", "8", "-b", jar, "-c", jar, "-o", "/dev/null", "-w", "%{http_code} %{url_effective}",
+                    base + "/")
+
+    assert land().startswith("200 "), "The anonymous sign-in did not complete"
     account = json.loads(visit("GET", "/api/v1/configuration/account")[1])
     assert account["data"]["user_name"] == "opendistro_security_anonymous", account
 
@@ -92,6 +113,9 @@ def dashboards(helm, kubectl, temp):
         time.sleep(5)
     else:
         raise AssertionError("The workspace-bootstrap sidecar did not create the index pattern")
+    # Once the workspace exists, the root lands in it. Before that it is the page for creating one.
+    landed = land()
+    assert landed.startswith("200 ") and "/w/observability/" in landed, landed
     before = visit("GET", pattern)[1]
     assert json.loads(visit("GET", "/api/workspaces/observability")[1])["result"]["name"] == "Observability"
     found = visit("POST", "/w/observability/internal/search/opensearch",
@@ -173,44 +197,94 @@ def exercise(cfg, context):
         return sorted(row["index"] for row in engine("GET", "_cat/indices?format=json&h=index&expand_wildcards=all"))
 
     with tempfile.TemporaryDirectory() as temp:
-        # The credentials an administrator creates before the first secured start. A second run keeps them.
+        # The chart, values and object names of the hosted demo. Only size, storage class and memory differ.
+        version = chart_archives.pin(ROOT, "OPENSEARCH_CHART_VERSION")
+        archive = subprocess.run([sys.executable, str(SCRIPTS / "chart_archives.py"), "pull", "opensearch", version, temp],
+                                 text=True, check=True, capture_output=True).stdout.strip()
+        sizing = ["--set", "persistence.storageClass=standard", "--set", "persistence.size=1Gi",
+                  "--set-string", "opensearchJavaOpts=-Xms512m -Xmx512m",
+                  "--set", "resources.requests.cpu=100m", "--set", "resources.requests.memory=1Gi",
+                  "--set", "resources.limits.memory=2Gi", "--set", "sysctlInit.enabled=true",
+                  "--wait", "--timeout", "10m"]
+
+        def answering(read):
+            for _ in range(60):
+                try:
+                    if read("_cluster/health").get("number_of_nodes") == 1:
+                        return
+                except subprocess.CalledProcessError:
+                    pass
+                time.sleep(5)
+            raise AssertionError("OpenSearch did not answer")
+
+        def plain(method, path, body=None):
+            """A request without credentials, as every client sent before the security plugin was enabled."""
+            command = kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--",
+                                 "curl", "-fsS", "--max-time", "60", "-X", method, reset.API + path]
+            if body is not None:
+                command += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+            return json.loads(subprocess.run(command, text=True, check=True, capture_output=True).stdout)
+
+        def claim():
+            found = json.loads(kube(["-n", reset.NAMESPACE, "get", "pvc", "-o", "json"]))["items"]
+            assert len(found) == 1, found
+            return found[0]["metadata"]["uid"], found[0]["spec"]["volumeName"]
+
+        # The cluster as production holds it before this change: the security plugin disabled, with
+        # what Jaeger created and what it and other components must keep on its data volume.
+        before = Path(temp) / "unsecured-values.yaml"
+        before.write_text(yaml.safe_dump(unsecured_values()))
+        subprocess.run(helm + ["install", "opensearch", archive, "--namespace", reset.NAMESPACE, "-f", str(before)] + sizing,
+                       check=True, stdout=subprocess.DEVNULL)
+        kube(["-n", reset.NAMESPACE, "rollout", "status", "statefulset/" + reset.STATEFULSET, "--timeout=5m"])
+        answering(lambda path: plain("GET", path))
+        small = {"settings": {"number_of_shards": 1, "number_of_replicas": 0}}
+        plain("PUT", "_index_template/" + TEMPLATE, {"index_patterns": [TEMPLATE + "-*"], "template": small})
+        for name in TRACES + OTHERS:
+            plain("PUT", name, small)
+        span = {"traceID": "1", "operationName": "rehearsal", "startTimeMillis": 1767225600000}
+        plain("POST", TRACES[3] + "/_doc?refresh=true", span)
+        unsecured = {row["index"] for row in plain("GET", "_cat/indices?format=json&h=index&expand_wildcards=all")}
+        assert set(TRACES + OTHERS) <= unsecured and ".opendistro_security" not in unsecured, unsecured
+        bound = claim()
+
+        # The credentials an administrator creates before the first secured start. A second run keeps
+        # them. The running StatefulSet names the image whose tool hashes the passwords.
         first = security.bootstrap(context, run=admin_run)
         assert set(first.values()) == {"created"}, first
         assert set(security.bootstrap(context, run=admin_run).values()) == {"kept"}
         assert set(security.states(admin_run, context).values()) == {"present"}
 
-        # The chart, values and object names of the hosted demo. Only size, storage class and memory differ.
-        version = chart_archives.pin(ROOT, "OPENSEARCH_CHART_VERSION")
-        archive = subprocess.run([sys.executable, str(SCRIPTS / "chart_archives.py"), "pull", "opensearch", version, temp],
-                                 text=True, check=True, capture_output=True).stdout.strip()
-        subprocess.run(helm + ["install", "opensearch", archive, "--namespace", reset.NAMESPACE,
-                               "-f", str(ROOT / "examples/otel-demo/opensearch-values.yaml"),
-                               "--set", "persistence.storageClass=standard", "--set", "persistence.size=1Gi",
-                               "--set-string", "opensearchJavaOpts=-Xms512m -Xmx512m",
-                               "--set", "resources.requests.cpu=100m", "--set", "resources.requests.memory=1Gi",
-                               "--set", "resources.limits.memory=2Gi", "--set", "sysctlInit.enabled=true",
-                               "--wait", "--timeout", "10m"], check=True, stdout=subprocess.DEVNULL)
+        # The change itself: the same release upgraded in place with the committed values. The plugin
+        # creates its index from the reviewed policy and leaves the data, and the claim keeps its volume.
+        subprocess.run(helm + ["upgrade", "opensearch", archive, "--namespace", reset.NAMESPACE,
+                               "-f", str(ROOT / "examples/otel-demo/opensearch-values.yaml")] + sizing,
+                       check=True, stdout=subprocess.DEVNULL)
         kube(["-n", reset.NAMESPACE, "rollout", "status", "statefulset/" + reset.STATEFULSET, "--timeout=5m"])
-        for _ in range(60):
-            try:
-                if engine("GET", "_cluster/health").get("number_of_nodes") == 1:
-                    break
-            except subprocess.CalledProcessError:
-                pass
-            time.sleep(5)
-        else:
-            raise AssertionError("OpenSearch did not answer")
+        answering(lambda path: engine("GET", path))
+        assert claim() == bound, "The upgrade replaced the data claim or its volume"
+        secured = set(indices())
+        assert unsecured <= secured and ".opendistro_security" in secured, secured - unsecured
+        counts = {row["index"]: row["docs.count"] for row in engine("GET", "_cat/indices?format=json&h=index,docs.count")}
+        assert counts[TRACES[3]] == "1", counts
+        # A request without credentials worked a moment ago and is now the read-only anonymous user.
+        try:
+            plain("PUT", "unsecured-leftover", small)
+            raise AssertionError("An unauthenticated write succeeded after the upgrade")
+        except subprocess.CalledProcessError:
+            pass
 
-        # What Jaeger would have created, and what it and other components must keep. Jaeger's own
-        # account creates its template and indices; the rest needs the administrator's.
-        small = {"settings": {"number_of_shards": 1, "number_of_replicas": 0}}
-        assert send("jaeger", "PUT", "_index_template/" + TEMPLATE,
-                    {"index_patterns": [TEMPLATE + "-*"], "template": small}) == "200"
-        for name in TRACES + OTHERS:
-            owner = "jaeger" if name.startswith(("jaeger-main-jaeger-", "jaeger-archive-jaeger-")) else "security-admin"
-            assert send(owner, "PUT", name, small) == "200", name
-        span = {"traceID": "1", "operationName": "rehearsal", "startTimeMillis": 1767225600000}
+        # Jaeger's own account creates templates, indices and documents in its families.
+        assert send("jaeger", "PUT", "_index_template/" + TEMPLATE + "-next",
+                    {"index_patterns": [TEMPLATE + "-next-*"], "priority": 10, "template": small}) == "200"
+        assert send("jaeger", "PUT", "_template/" + TEMPLATE + "-legacy",
+                    {"index_patterns": [TEMPLATE + "-legacy-*"], "settings": small["settings"]}) == "200"
+        assert send("jaeger", "PUT", TEMPLATE + "-2026-01-05", small) == "200"
         assert send("jaeger", "POST", TRACES[3] + "/_doc?refresh=true", span) == "201"
+        for path in ("_index_template/" + TEMPLATE + "-next", "_template/" + TEMPLATE + "-legacy"):
+            assert send("jaeger", "DELETE", path) == "403", path
+            assert send("security-admin", "DELETE", path) == "200", path
+        assert send("jaeger", "DELETE", TEMPLATE + "-2026-01-05") == "200"
 
         # What each account may do on the REST port. A request without credentials is the anonymous
         # user every visitor of the public Dashboards is: it reads the trace indices and writes nothing.
@@ -227,6 +301,10 @@ def exercise(cfg, context):
                    ("demo-operator", "PUT", "operator-index", None), ("demo-operator", "PUT", TRACES[3] + "/_doc/3", span),
                    ("demo-operator", "DELETE", "jaeger-archive-jaeger-span-2026-01-01", None),
                    ("demo-operator", "DELETE", "unrelated-2026-01-01", None),
+                   # Names the reset must keep: a rollover index and a lookalike of the span family.
+                   ("demo-operator", "DELETE", "jaeger-main-jaeger-span-2026-01-01-000001", None),
+                   ("demo-operator", "DELETE", "jaeger-main-jaeger-spans-2026-01-01", None),
+                   ("demo-operator", "DELETE", "jaeger-main-jaeger-*", None),
                    ("workspace-bootstrap", "DELETE", TRACES[3], None),
                    ("workspace-bootstrap", "PUT", TRACES[3] + "/_doc/4", span)]
         for user, method, path, body in refused:
@@ -247,6 +325,27 @@ def exercise(cfg, context):
         assert send(None, "PUT", "anonymous-index") == "403" and send(None, "POST", search, {"size": 1}) == "200"
 
         dashboards(helm, kubectl, temp)
+
+        # Replacing a password changes the running cluster, the account's Secret and the internal users
+        # file together. The old password stops working, also for the Dashboards server's account.
+        for user in ("jaeger", "kibanaserver"):
+            old = passwords.setdefault(user, security.stored_password(
+                admin_run, context, next(a for a in security.ACCOUNTS if a.user == user)))
+            hash_before = yaml.safe_load(base64.b64decode(kube(
+                ["-n", reset.NAMESPACE, "get", "secret", "opensearch-internal-users", "-o",
+                 "jsonpath={.data.internal_users\\.yml}"])))[user]["hash"]
+            assert security.rotate(context, user, run=admin_run)
+            del passwords[user]
+            assert send(user, "GET", "") == "200", user
+            assert passwords[user] != old
+            stale = security.curl_config(user, old, "GET", "", None)
+            answer = subprocess.run(kubectl + ["-n", reset.NAMESPACE, "exec", "-i", reset.POD, "-c", reset.CONTAINER, "--",
+                                               "curl", "-K", "-"], input=stale, text=True, check=True, capture_output=True)
+            assert answer.stdout.strip() == "401", (user, answer.stdout)
+            hash_after = yaml.safe_load(base64.b64decode(kube(
+                ["-n", reset.NAMESPACE, "get", "secret", "opensearch-internal-users", "-o",
+                 "jsonpath={.data.internal_users\\.yml}"])))[user]["hash"]
+            assert hash_after != hash_before, user
         # The engine keeps indices of its own, and may add more while this runs.
         seeded = set(indices())
         assert set(TRACES + OTHERS) <= seeded, seeded

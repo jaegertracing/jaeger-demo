@@ -877,7 +877,8 @@ the pinned tools for every Helm and Helmfile call:
    ```
 
    A companion uses `-f helmfile-resources.yaml.gotmpl` with the values of
-   `companion_values.py`, and adds `--force-conflicts` to its `--sync-args`. The
+   `companion_values.py`, and adds `--server-side=true --force-conflicts` to its
+   `--sync-args`. The
    deploy scripts created the supplemental objects with `kubectl apply`, so the
    field manager `kubectl-client-side-apply` owns their fields, and a companion
    release is stored with server-side apply, where changing a field another
@@ -983,9 +984,11 @@ deployer kubeconfig the runbook writes
   successful rollback the latest revision is `deployed`, a copy of the previous
   one, with the failed revision below it. Every other release is left `failed`.
   Read `helm history <release> -n <namespace>` before choosing a recovery step
-  ([recover a failed release](cutover.md#recover-a-failed-release)). A companion
-  upgrade forces such a conflict, so this now names an application release: find
-  what set the field before changing anything. The first changed field of an adopted companion object failed this
+  ([recover a failed release](cutover.md#recover-a-failed-release)). The engine
+  forces such a conflict when it applies or syncs a companion release, so from a
+  run this names an application release: find what set the field before changing
+  anything. A first companion install and a `helm rollback` from the runbook are
+  not forced, so a companion can still show it there. The first changed field of an adopted companion object failed this
   way until [#222](https://github.com/jaegertracing/jaeger-demo/issues/222), with `kubectl-client-side-apply` as the manager. Helm owns what
   it sets on those objects, but a field a companion manifest later stops setting
   stays on the object while `kubectl-client-side-apply` still owns it.

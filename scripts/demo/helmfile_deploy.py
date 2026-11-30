@@ -88,8 +88,10 @@ SYNC_ARGS = "--install=false --create-namespace=false"
 # apply, where changing a field another manager owns is a conflict unless it is forced: the first
 # changed generator image failed every run that way (#222). The reviewed manifest is the whole
 # desired state of these objects, so a companion upgrade forces the conflict and Helm takes
-# ownership of each field it sets. An application release keeps Helm's default.
-COMPANION_SYNC_ARGS = SYNC_ARGS + " --force-conflicts"
+# ownership of each field it sets. It names --server-side=true, the method the first install
+# stores, because Helm rejects --force-conflicts when its default, auto, resolves to client-side
+# apply. An application release keeps Helm's defaults.
+COMPANION_SYNC_ARGS = SYNC_ARGS + " --server-side=true --force-conflicts"
 
 
 def flags(kind):

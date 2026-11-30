@@ -284,9 +284,13 @@ class DriverTest(unittest.TestCase):
                 command = hd.helmfile_command(self.root, {"id": release, "kind": kind}, method, "/v/i.json", "/v/c.json")
                 sync, = [arg for arg in command if str(arg).startswith("--sync-args=")]
                 self.assertEqual("--sync-args=--install=false --create-namespace=false"
-                                 + (" --force-conflicts" if kind == "companion" else ""), sync)
-        # The first install is not forced: it must find the objects exactly as it renders them.
-        self.assertNotIn("--force-conflicts", release_phases.install_args("default", "chart", "values.json"))
+                                 + (" --server-side=true --force-conflicts" if kind == "companion" else ""), sync)
+        # The first install is not forced: it must find the objects exactly as it renders them. It
+        # stores the release with server-side apply, the method a forced upgrade then names: Helm
+        # rejects --force-conflicts with client-side apply.
+        install = release_phases.install_args("default", "chart", "values.json")
+        self.assertNotIn("--force-conflicts", install)
+        self.assertIn("--server-side=true", install)
         # A read-only diff carries no flag of a write.
         diff = hd.release_command(self.root, {"id": "default/demo-resources", "kind": "companion"}, "diff",
                                      "/v/i.json", "/v/c.json")

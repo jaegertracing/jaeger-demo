@@ -28,6 +28,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   CONTRIBUTING says so. Branches on forks and local branches are not deleted
   ([#197](https://github.com/jaegertracing/jaeger-demo/pull/197),
   fixes [#196](https://github.com/jaegertracing/jaeger-demo/issues/196)).
+- `docs/MIGRATION.md` records the Alertmanager Slack Secret for the OpenSearch
+  disk alerts and a delivery test to `#jaeger-operations` on the 93.9.0 chart
+  ([#195](https://github.com/jaegertracing/jaeger-demo/pull/195),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 
 ## 2026-11-29
 

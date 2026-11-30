@@ -528,9 +528,8 @@ class DriverTest(unittest.TestCase):
             self.reconcile(cluster, Checks(fail={"oci"}))
         otel = [c for c in cluster.calls if c[0] == "helmfile" and not c[c.index("-l") + 1].startswith("namespace=default,")]
         self.assertEqual([], otel)
-        # Only the OCI generator restart that precedes the OCI checks: no OTel restart, no fingerprint.
-        self.assertEqual([["kubectl", "-n", "default", "rollout", "restart", "deployment/trace-generator"]],
-                         [c for c in cluster.writes() if c[0] == "kubectl"])
+        # No kubectl write at all: nothing restarts a generator, and a failed stack records no fingerprint.
+        self.assertEqual([], [c for c in cluster.writes() if c[0] == "kubectl"])
         self.assertEqual([("prepare", ("oci", "otel")), ("verify", "oci")], self.checks.calls)
         record = self.record()
         self.assertEqual("failed", record["outcome"])
@@ -563,25 +562,22 @@ class DriverTest(unittest.TestCase):
         self.assertEqual([[name] for name in ("oci-jaeger", "oci-monitoring", "opensearch", "otel-jaeger", "otel-demo")],
                          patched)
 
-    def test_the_generator_restarts_only_on_a_digest_apply_and_before_the_stack_checks(self):
+    def test_no_apply_restarts_a_generator_in_either_image_mode(self):
+        # The generator rolls with its companion release when its script checksum changes
+        # (companion_test.py). The driver itself never restarts it, not even on a scheduled digest apply.
         self.mode("digest")
         self.digest_inputs()
         cluster = Cluster()
         record = self.reconcile(cluster, Checks(log=cluster.calls), GITHUB_EVENT_NAME="schedule", EXPECTED_CONFIG_SHA="")
-        steps = [c[:2] if c[0] == "verify" else ("restart", c[2]) for c in cluster.calls
-                 if c[0] == "verify" or "restart" in c]
-        self.assertEqual([("restart", "default"), ["verify", "oci"], ("restart", "jaeger"), ["verify", "otel"]], steps)
-        self.assertEqual(["oci", "otel"], record["generatorRestarts"])
-        # Each restart waits for its rollout before the checks.
-        restart = [i for i, c in enumerate(cluster.calls) if "restart" in c][0]
-        self.assertEqual(["kubectl", "-n", "default", "rollout", "status", "deployment/trace-generator", "--timeout=5m"],
-                         cluster.calls[restart + 1])
-        # Live mode is adoption: no pod template may change, so nothing restarts.
+        self.assertEqual([["verify", "oci"], ["verify", "otel"]], [c[:2] for c in cluster.calls if c[0] == "verify"])
+        self.assertEqual([], [c for c in cluster.calls if "restart" in c])
+        self.assertEqual(["oci", "otel"], record["verifiedStacks"])
+        self.assertNotIn("generatorRestarts", record)
         self.mode("live")
         cluster = Cluster()
         record = self.reconcile(cluster)
         self.assertEqual([], [c for c in cluster.calls if "restart" in c])
-        self.assertEqual([], record["generatorRestarts"])
+        self.assertNotIn("generatorRestarts", record)
 
     def test_install_companion_installs_only_an_absent_named_companion_without_atomic_or_ownership(self):
         env = {"HELMFILE_OPERATION": "install-companion", "COMPANION_NAMESPACE": "jaeger"}

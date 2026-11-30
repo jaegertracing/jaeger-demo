@@ -14,6 +14,10 @@ spec:
     metadata:
       labels:
         app: trace-generator
+      annotations:
+        # SHA-256 of the trace-script ConfigMap data, so a changed script rolls this Pod.
+        # Print the current value with: python3 scripts/demo/companion_values.py checksums
+        checksum/trace-script: cf608a64809991b5e1dbff7bb3b4b637304dbf4963cf61648c608139b7717eb5
     spec:
       containers:
       - name: trace-generator

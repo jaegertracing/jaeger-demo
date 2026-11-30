@@ -393,6 +393,14 @@ def exercise(cfg, context):
                     "helm.sh/resource-policy": "keep"})
             subprocess.run(ctl + ["apply", "-f", "-"], input=json.dumps(obj).encode(), check=True, stdout=subprocess.DEVNULL)
 
+    def generator_templates():
+        """Each trace generator's Deployment generation and pod template, read by the administrator."""
+        found = {}
+        for ns in companion_values.GENERATORS:
+            live = json.loads(subprocess.check_output(ctl + ["-n", ns, "get", "deployment", "trace-generator", "-o", "json"]))
+            found[ns] = (live["metadata"]["generation"], live["spec"]["template"])
+        return found
+
     def uids(ns):
         return {(o["kind"], o["metadata"]["name"]): o["metadata"]["uid"] for o in json.loads(subprocess.check_output(
             ctl + ["-n", ns, "get", "configmap,service,deployment,ingress", "-o", "json"]))["items"]
@@ -433,7 +441,7 @@ def exercise(cfg, context):
         assert not [c for c in commands if c[0] == "helmfile"] and record["fingerprints"] == []
         install, = [c for c in commands if c[:2] == ["helm", "install"]]
         assert "--take-ownership" not in install and "--rollback-on-failure=false" in install
-        assert not [c for c in commands if "restart" in c] and record["generatorRestarts"] == []
+        assert not [c for c in commands if "restart" in c] and "generatorRestarts" not in record
         assert record["images"] is None and uids(ns) == adopted, "The install replaced an adopted object"
         expected = ["oci"] if ns == "default" else ["oci", "otel"]
         assert record["verifiedStacks"] == expected and [c for _, c in checks.calls[1:]] == expected, checks.calls
@@ -444,6 +452,7 @@ def exercise(cfg, context):
     assert seeded == {**initial, **dict.fromkeys(COMPANIONS, (1, "deployed"))}, seeded
 
     # 1. A healthy no-op creates no revision and still verifies both stacks, on a scheduled run.
+    generators = generator_templates()
     record = reconcile(GITHUB_EVENT_NAME="schedule", EXPECTED_CONFIG_SHA="")
     assert revisions() == seeded, "A no-op apply added a revision"
     assert [r["id"] for r in record["releases"]] == [row["id"] for row in helmfile_deploy.release_rows(root)]
@@ -452,9 +461,12 @@ def exercise(cfg, context):
     assert record["verifiedStacks"] == ["oci", "otel"] and not upgrades()
     # The prometheus fixture keeps its generated Secret through lookup; without it this diff would change.
     assert len([line for line in helm_log.read_text().splitlines() if line.startswith("diff upgrade")]) == 10
-    # A digest-mode apply restarts each stack's generator before that stack's checks (parity with the scripts).
-    restarts = [i for i, c in enumerate(commands) if "restart" in c]
-    assert record["generatorRestarts"] == ["oci", "otel"] and [commands[i][2] for i in restarts] == ["default", "jaeger"]
+    # Nothing restarts a generator: its committed script checksum is unchanged, so a digest-mode
+    # no-op leaves each generator's Deployment generation and pod template as they were.
+    assert not [c for c in commands if "restart" in c] and "generatorRestarts" not in record
+    assert generator_templates() == generators, "A no-op apply changed a trace generator"
+    assert all(template["metadata"]["annotations"][companion_values.CHECKSUM] == companion_values.script_checksum(ns)
+               for ns, (_, template) in generators.items()), generators
     assert fingerprints() == {name: deploy.fingerprint(name, root) for name in deploy.COMPONENTS}
     assert "| default/jaeger | deployed | 1 | apply | 1 | no |" in summary.read_text()
 
@@ -614,7 +626,7 @@ def exercise(cfg, context):
             assert image["reference"] == f"docker.io/{LIVE_REPOS[workload]}:{LIVE_TAG}", image
             assert image["digest"].startswith("sha256:") and image["sourceCommit"] == LIVE_TAG, image
     assert "sha256" not in (root / helmfile_deploy.WORK / helmfile_deploy.LIVE_VALUES).read_text()
-    assert not [c for c in commands if "restart" in c] and record["generatorRestarts"] == [], "Live mode restarted a generator"
+    assert not [c for c in commands if "restart" in c], "Live mode restarted a generator"
     assert record["checks"]["otel"]["readyCertificates"] == [f"{ns}/{name}" for ns, name in expected]
     assert record["checks"]["otel"]["openSearchDataBindingUnchanged"] is True
     assert len(record["checks"]["oci"]["rollouts"]) == 4 and len(record["checks"]["otel"]["rollouts"]) == 8

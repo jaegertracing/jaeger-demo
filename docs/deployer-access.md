@@ -522,19 +522,38 @@ therefore changes nothing in the cluster, and `check` is not affected.
 5. Only after that proof, delete the old key from the OCI user. Record the date
    in the private release record.
 
-**Revoke a key that may be exposed.** Delete it from the OCI user first: that
-takes effect without any change to GitHub or the cluster, and every later run of
-that identity fails at its first authenticated call to the cluster. Set `DEMO_SCHEDULE_ENABLED`
-to `false` if it is the scheduled identity. Then rotate as above, starting at
-step 2; step 4 enables the schedule again and proves the replacement key. Review
-what the identity could reach
-([what a holder can reach](#what-a-holder-can-reach)) against the Helm history of
-the ten releases and the workflow runs since the exposure.
+**Revoke a key that may be exposed.** This is an incident, whichever identity
+the key belongs to: the role is not a boundary against someone who holds an
+identity ([what a holder can reach](#what-a-holder-can-reach)), so a passing
+access check afterwards does not show that nothing was added to the cluster.
 
-**Remove the scheduled identity.** Apply the bindings again for the manual user
-alone ([apply and bind](#apply-and-bind)), which removes the scheduled user from
-the six deployer bindings, set `DEMO_SCHEDULE_ENABLED` to `false`, delete the
-user's API keys, and require `0 difference(s)` from `check --identity manual`.
+1. Delete the key from the OCI user. That takes effect without any change to
+   GitHub or the cluster, and every later run of that identity fails at its
+   first authenticated call to the cluster.
+2. Stop the routine writers for both identities: set `DEMO_SCHEDULE_ENABLED` to
+   `false` and dispatch nothing.
+3. Review what the identity could reach against the Helm history of the ten
+   releases, the workflow runs since the exposure, and the bindings, workloads
+   and Secrets of the four release namespaces. Escalate as
+   [incidents and escalation](cutover.md#incidents-and-escalation) says.
+4. Replace the key with steps 2 and 3 of the rotation, as part of the approved
+   recovery.
+5. Resume automation only on the evidence that
+   [incidents and escalation](cutover.md#incidents-and-escalation) requires
+   before it resumes. The replacement key is proven by the first run after
+   that, not before.
+
+**Remove the scheduled identity.** In this order, so that no running apply loses
+its access part way through a release:
+
+1. Set `DEMO_SCHEDULE_ENABLED` to `false`, and let every queued or running
+   scheduled run finish.
+2. Apply the bindings again for the manual user alone
+   ([apply and bind](#apply-and-bind)), which removes the scheduled user from
+   the six deployer bindings.
+3. Delete the user's API keys.
+4. Require `0 difference(s)` from `check --identity manual`.
+
 `bindings` always names a manual user, so replacing that one means binding its
 successor in the same command.
 

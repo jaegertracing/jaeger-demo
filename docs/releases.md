@@ -1018,16 +1018,25 @@ every release's revision. The fingerprints in
 but they hold no image digest and are not that state. A run that failed or was
 refused never becomes last-known-good, whatever it changed.
 
-The latest successful run of the workflow is not always that apply: it can be a
-companion install. The block walks the successful runs from the newest, skips
-one whose record is not a successful apply, and stops with an error at a run
-that has no record (an expired artifact, or a scripts-engine run), because the
-last-known-good state cannot then be read from the records:
+The newest run of the workflow is not always that apply. It can be a companion
+install, or a run that failed and left the cluster in a state no record
+verifies. The block walks the runs by the time of their last update, newest
+first. It names every run that is newer than the last-known-good apply and did
+not succeed, skips a successful run that is not an apply, and stops with an
+error at a successful run that has no record (an expired artifact, or a
+scripts-engine run), because the state cannot then be read from the records:
 
 ```bash
 bash -euo pipefail <<'EOF'
 found=""
-while read -r id attempt; do
+while read -r id attempt conclusion; do
+  if [ "$conclusion" = skipped ]; then
+    continue
+  fi
+  if [ "$conclusion" != success ]; then
+    echo "Run $id (attempt $attempt, ${conclusion:-in progress}) is newer and did not succeed: read it before trusting what follows"
+    continue
+  fi
   record="deploy-record-$id-$attempt"
   if ! gh run download "$id" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record" 2>/dev/null; then
     echo "Run $id succeeded but has no deployment record; the last-known-good state is not in the records" >&2
@@ -1038,15 +1047,23 @@ while read -r id attempt; do
     break
   fi
   echo "Run $id: not a successful apply, skipped"
-done < <(gh run list --repo jaegertracing/jaeger-demo --workflow ci-deploy-demo.yml --status success \
-  --limit 20 --json databaseId,attempt --jq '.[] | "\(.databaseId) \(.attempt)"')
-: "${found:?No successful apply among the last 20 successful runs}"
+done < <(gh run list --repo jaegertracing/jaeger-demo --workflow ci-deploy-demo.yml --limit 40 \
+  --json databaseId,attempt,conclusion,updatedAt \
+  --jq 'sort_by(.updatedAt) | reverse | .[] | "\(.databaseId) \(.attempt) \(.conclusion)"')
+: "${found:?No successful apply among the last 40 runs}"
 jq -r '"run \(.run), configuration \(.configCommit)",
   (.images | to_entries[] | .key as $stack | .value | to_entries[]
     | "\($stack) \(.key) \(.value.sourceCommit) \(.value.reference)"),
   (.releases[] | "\(.id) revision \(.revisionAfter)")' "$found/deploy-record.json"
 EOF
 ```
+
+A run named as newer and not successful may have changed the cluster after the
+last-known-good apply: a failed apply, an apply that passed and then failed to
+upload its record, or a later attempt that failed after an earlier one passed.
+The row is the run's latest attempt only. Read that run and its attempts
+([when a Helmfile run fails](#when-a-helmfile-run-fails)) before treating the
+revisions printed here as what the cluster holds.
 
 How to return to it depends on what has to go back:
 

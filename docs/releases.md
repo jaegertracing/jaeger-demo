@@ -1050,12 +1050,16 @@ EOF
 
 How to return to it depends on what has to go back:
 
-- **Images, exactly.** The recorded revisions of `default/jaeger` and
-  `jaeger/jaeger` store the digest-pinned references, so
+- **Images, exactly.** The revisions this record lists for `default/jaeger` and
+  `jaeger/jaeger` store the digest-pinned references, so rolling those two
+  releases back to them restores the recorded image bytes. The target is each
+  release's `revisionAfter` in this record, also when its `changed` is `false`.
   [Roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)
-  restores the recorded image bytes. The next apply resolves upstream `main`
-  again and undoes it: set `DEMO_SCHEDULE_ENABLED` to `false` first and keep it
-  there for as long as the images must stay.
+  has the history checks and the rollback command, but its own extraction reads
+  `revisionBefore` of the releases a failed run changed, which is the state
+  before that run: do not use that extraction here. The next apply resolves
+  upstream `main` again and undoes the rollback: set `DEMO_SCHEDULE_ENABLED` to
+  `false` first and keep it there for as long as the images must stay.
 - **Images, by tag.** A manual apply of the reviewed commit with
   `jaeger_image_tag` and `hotrod_image_tag` set to the recorded source commits
   ([which image a run selects](#images)) resolves those tags again and applies
@@ -1067,8 +1071,9 @@ How to return to it depends on what has to go back:
   only the commit named by `expected_config_sha`. Return to an earlier
   configuration with a reviewed revert on `main`, never by dispatching an old
   commit.
-- **Any other release.** The same rollback procedure, with the revisions the
-  record lists. An OpenSearch downgrade is not a rollback.
+- **Any other release.** The same checks and rollback command, with that
+  release's `revisionAfter` from this record. An OpenSearch downgrade is not a
+  rollback.
 
 The artifact expires after 90 days. Copy what a return needs into the private
 release record while it can still be read.

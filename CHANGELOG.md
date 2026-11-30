@@ -43,7 +43,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   dispatch that left `engine` alone always failed. Choose `engine=scripts`
   explicitly for a script run after de-adoption. Scheduled runs still follow
   `DEMO_DEPLOY_ENGINE`
-  (refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+  ([#199](https://github.com/jaegertracing/jaeger-demo/pull/199),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - `docs/MIGRATION.md` records the Alertmanager Slack Secret for the OpenSearch
   disk alerts and a delivery test to `#jaeger-operations` on the 93.9.0 chart
   ([#195](https://github.com/jaegertracing/jaeger-demo/pull/195),

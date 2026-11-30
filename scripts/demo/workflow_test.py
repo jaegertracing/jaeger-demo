@@ -442,6 +442,8 @@ class WorkflowTests(unittest.TestCase):
                                     env=dict(os.environ, PATH=temp + os.pathsep + os.environ['PATH'], GIT_OUTPUT=remote,
                                              GIT_STATUS=str(status), GIT_LOG=str(log), EXPECTED_CONFIG_SHA='',
                                              GITHUB_SHA=CONFIG_SHA, GITHUB_EVENT_NAME=event, GITHUB_RUN_ATTEMPT=attempt,
+                                             # The engine the workflow gives each event.
+                                             DEPLOY_ENGINE='helmfile' if event == 'schedule' else 'scripts',
                                              GITHUB_REPOSITORY='jaegertracing/jaeger-demo'), text=True, capture_output=True)
             return result, log.read_text() if log.exists() else ''
 
@@ -823,27 +825,26 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIsInstance(step['timeout-minutes'], int)
         self.assertEqual(HELMFILE_PREPARATION, names[configure - 3:configure])
 
-    def engine(self, event, variable, engine):
+    def engine(self, event, engine):
         env = yaml.safe_load((WORKFLOWS / 'ci-deploy-demo.yml').read_text())['jobs']['deploy']['env']
         expression = re.fullmatch(r'\$\{\{ (.+) \}\}', env['DEPLOY_ENGINE'])[1]
-        for name, value in (('github.event_name', event), ('vars.DEMO_DEPLOY_ENGINE', variable), ('inputs.engine', engine)):
+        for name, value in (('github.event_name', event), ('inputs.engine', engine)):
             expression = expression.replace(name, repr(value))
         return eval(expression.replace('&&', 'and').replace('||', 'or'), {'__builtins__': {}}, {})
 
-    def test_the_schedule_selects_helmfile_only_through_the_variable_and_dispatch_defaults_to_helmfile(self):
-        for variable in ('', 'scripts', 'yes', 'true', 'helmfile '):
-            for engine in ('', 'helmfile', 'scripts'):
-                with self.subTest(variable=variable, engine=engine):
-                    # A scheduled run has no inputs; even a stray one cannot select the engine.
-                    self.assertEqual('scripts', self.engine('schedule', variable, engine))
-        self.assertEqual('helmfile', self.engine('schedule', 'helmfile', ''))
-        for variable in ('', 'helmfile'):
-            with self.subTest(variable=variable):
-                # The variable never reaches a manual run. Without an engine input the run takes
-                # Helmfile: the scripts are refused once a companion release is installed.
-                self.assertEqual('helmfile', self.engine('workflow_dispatch', variable, ''))
-                self.assertEqual('scripts', self.engine('workflow_dispatch', variable, 'scripts'))
-                self.assertEqual('helmfile', self.engine('workflow_dispatch', variable, 'helmfile'))
+    def test_the_schedule_always_takes_helmfile_and_dispatch_defaults_to_helmfile(self):
+        for engine in ('', 'helmfile', 'scripts'):
+            with self.subTest(engine=engine):
+                # A scheduled run has no inputs; even a stray one cannot select the scripts.
+                self.assertEqual('helmfile', self.engine('schedule', engine))
+        # Without an engine input a manual run takes Helmfile: the scripts are refused once a
+        # companion release is installed.
+        self.assertEqual('helmfile', self.engine('workflow_dispatch', ''))
+        self.assertEqual('scripts', self.engine('workflow_dispatch', 'scripts'))
+        self.assertEqual('helmfile', self.engine('workflow_dispatch', 'helmfile'))
+        # No repository variable selects the engine, in this workflow or any other.
+        for path in sorted(WORKFLOWS.glob('*.yml')):
+            self.assertNotIn('DEMO_DEPLOY_ENGINE', path.read_text(), path.name)
         workflow = yaml.safe_load((WORKFLOWS / 'ci-deploy-demo.yml').read_text())
         inputs = workflow[True]['workflow_dispatch']['inputs']
         self.assertEqual(('choice', 'helmfile', ['helmfile', 'scripts']),
@@ -893,7 +894,9 @@ class WorkflowTests(unittest.TestCase):
     def test_the_revision_guard_requires_a_reviewed_sha_for_a_manual_helmfile_run(self):
         cases = ((('helmfile', 'workflow_dispatch', ''), 1), (('helmfile', 'workflow_dispatch', CONFIG_SHA), 0),
                  (('helmfile', 'schedule', ''), 0), (('scripts', 'workflow_dispatch', ''), 0),
-                 (('', 'workflow_dispatch', ''), 0), (('other', 'schedule', ''), 1))
+                 (('', 'workflow_dispatch', ''), 0), (('other', 'schedule', ''), 1),
+                 # Only the Helmfile engine deploys unattended.
+                 (('scripts', 'schedule', ''), 1), (('', 'schedule', ''), 1))
         for (engine, event, expected), status in cases:
             with self.subTest(engine=engine, event=event, expected=expected):
                 result, _ = self.run_step('Verify the reviewed configuration revision', DEPLOY_ENGINE=engine,

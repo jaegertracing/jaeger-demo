@@ -2959,10 +2959,9 @@
       "resource": "configmaps",
       "name": "jaeger-demo-deployment-revisions",
       "verbs": [
-        "get",
-        "patch"
+        "get"
       ],
-      "source": "fingerprint checkpoint"
+      "source": "retained fingerprint record: handover existence check"
     },
     {
       "component": "history",

@@ -85,7 +85,7 @@ listed here.
 Supplying `expected_config_sha` activates the Stage 1 handover guards. The run must
 be a manual dispatch from main, select exactly one of `oci` or `otel`, use
 `upgrade` and `jaeger`, and supply explicit full Jaeger and HotROD commit tags.
-The reconciler checks its actual component selection and rejects any image-tag
+`deploy.py` checks its actual component selection and rejects any image-tag
 change during resolution. Omitting the reviewed SHA uses the ordinary deployment
 path; it is not an alternative for the first ownership transfer.
 
@@ -183,11 +183,11 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    `upgrade`. The stacks may run different image versions; one `demo_stack=all` invocation shares
    image inputs and cannot preserve those differences. Supply the full configuration SHA in
    `expected_config_sha`; the workflow fails before OKE setup if main has changed.
-   Capture the shared fingerprint ConfigMap immediately before each dispatch, with
-   a distinct snapshot for each stack. The pre-OTel capture must include the
-   successful OCI result. Keep these with that dispatch's release and supplemental
-   rollback captures; a snapshot from before both runs is insufficient for an
-   OTel-only rollback.
+   Take that dispatch's release and supplemental rollback captures immediately
+   before each dispatch, with a distinct capture for each stack; a capture from
+   before both runs is insufficient for an OTel-only rollback. A run no longer
+   writes the `default/jaeger-demo-deployment-revisions` ConfigMap, so it needs no
+   capture ([#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
    Set these variables from the verified record, then dispatch:
 
    ```bash
@@ -240,63 +240,24 @@ and the live version and trace checks remain part of every upgrade
 
 ## Review scheduled scope
 
-This section was written for a schedule on the scripts engine. The schedule
+A scheduled run always takes the Helmfile engine and applies all ten releases;
+nothing selects components
+([daily component updates](releases.md#with-the-helmfile-engine)). The schedule
 switch, the environment and identity review, the activation in step 3 and the smoke
-check are the same under both engines. The fingerprint selection and the release
-and fingerprint comparison of step 4 are not: while the repository variable
-`DEMO_DEPLOY_ENGINE` is `helmfile`, a scheduled run applies all ten releases and
-selects nothing by fingerprint
-([daily component updates](releases.md#with-the-helmfile-engine)). The inspection
-below then shows only what a return to the scripts would select.
-
-The reconciler fingerprints the whole deployment script for each component in its
-stack. The handover guard changes therefore also change the OpenSearch, OTel Demo
-and monitoring fingerprints. Two successful manual Jaeger runs update only their
-own keys. A schedule selects every changed or missing component fingerprint plus
-both Jaeger components; it does not use the manual stack/scope filter. The initial
-apply role and its finite Helm revision window do not authorize this broader or
-repeated work. The scheduled identity needs the deployer role defined in
+check below apply to it. The scheduled identity needs the deployer role defined in
 [ops/rbac/deployer.yaml](../ops/rbac/deployer.yaml).
 
-From the root of a clean checkout at the proposed merged configuration SHA,
-inspect the actual selection with this read-only command. It uses the same fingerprint and
-selection functions as the reconciler and reads only the shared ConfigMap:
+Until [#204](https://github.com/jaegertracing/jaeger-demo/issues/204) the schedule could run the scripts engine, which selected components by a
+fingerprint of their inputs, and this section held a read-only inspection of that
+selection. The scripts engine no longer selects anything and refuses a scheduled
+run ([the engine switch](releases.md#the-engine-switch)).
 
-```bash
-: "${config_sha:?Set the proposed merged configuration SHA}"
-python3 - "$config_sha" <<'PY'
-import json
-import subprocess
-import sys
-
-if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != sys.argv[1]:
-    raise SystemExit("Checkout does not match the proposed configuration SHA")
-if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], text=True).strip():
-    raise SystemExit("Checkout has uncommitted changes")
-sys.path.insert(0, "scripts/demo")
-import deploy
-
-state = json.loads(subprocess.check_output([
-    "kubectl", "-n", "default", "get", "configmap", deploy.STATE, "-o", "json",
-], text=True))
-desired = {name: deploy.fingerprint(name) for name in deploy.COMPONENTS}
-selected = deploy.selected_components("schedule", "oci", "jaeger", "upgrade", state.get("data", {}), desired)
-print(json.dumps({"configuration": sys.argv[1], "state_resource_version": state["metadata"]["resourceVersion"],
-                  "selected_components": selected}, indent=2))
-PY
-```
-
-Retain the result and review every selected component, its
-effective permissions, revision allowance and rollback procedure. Rehearse the
-accepted selection with matching permissions before activation, and repeat this
-inspection if configuration or stored fingerprints change. Do not overwrite
-unapplied fingerprints to hide additional selections. The initial manual access
+Review the scheduled identity's effective permissions and the rollback procedure
+before activation. The initial manual access
 approval is not approval to broaden permissions or remove the environment reviewer.
 
-The maintainers selected all five components for the 13:00 UTC job. The
-scheduled run is the same `deploy` job of `ci-deploy-demo.yml` as a manual run,
-in the `demo-scheduled` environment. On the scripts engine it runs
-`scripts/demo/deploy.py` directly.
+The scheduled run is the same `deploy` job of `ci-deploy-demo.yml` as a manual run,
+in the `demo-scheduled` environment.
 Keep the repository Actions variable `DEMO_SCHEDULE_ENABLED` set to `false` until
 the steps below are complete. Confirm the effective value if the organization
 defines the same name. A skipped scheduled job receives no deployment environment
@@ -337,12 +298,10 @@ or runner. Manual runs continue to use `demo-apply`.
    gh variable set DEMO_SCHEDULE_ENABLED --body false --repo jaegertracing/jaeger-demo
    ```
 
-4. Find the scheduled run, check its event, configuration SHA, environment,
-   access check and component summary, and compare all six live release
-   histories and fingerprint keys with the pre-run record. A skipped job does
-   not satisfy the stage exit. A run on the Helmfile engine is accepted on its
-   deployment record and all ten releases instead
+4. Find the scheduled run, check its event, configuration SHA, environment and
+   access check, and accept it on its deployment record and all ten releases
    ([accepting the first scheduled run](releases.md#accepting-the-first-scheduled-run)).
+   A skipped job does not satisfy the stage exit.
    Verify the [per-component checks](releases.md#daily-component-updates) and
    the public health checks on both demos. Record the run URL, versions, trace
    ID, and PVC binding before closing [core handover](https://github.com/jaegertracing/jaeger/issues/10189).
@@ -373,19 +332,15 @@ while the new path can still write. Restore application revisions and supplement
 specs using the recorded scope, then verify health. See
 [release failure handling](releases.md#failure-handling).
 
-Restore the failed dispatch's application and supplemental resources first. After
-verification, restore only its key in `default/jaeger-demo-deployment-revisions`
-from that dispatch's pre-run capture: `oci-jaeger` or `otel-jaeger`. Use a merge
-patch containing only that entry under `data`; if the key was originally absent,
-use a null value to remove it. Read the current ConfigMap before patching and
-verify afterward that every other entry is unchanged. Never apply an entire old
-ConfigMap snapshot. In particular, an OTel-only rollback must preserve the earlier
-successful OCI fingerprint. An unchanged failed-component key needs no patch.
+Restore the failed dispatch's application and supplemental resources, then verify.
+A run no longer writes `default/jaeger-demo-deployment-revisions`, so a failed
+dispatch leaves nothing to restore there ([#204](https://github.com/jaegertracing/jaeger-demo/issues/204)). Never apply an old snapshot of that
+ConfigMap.
 
 Keep the retired Actions secret absent from core. If returning operational ownership to core is necessary,
 verify a replacement scoped credential and the exact old configuration before
 enabling that path. Give exactly one repository write access to production at a time.
-Do not remove the legacy fingerprint ConfigMap during handover.
+Do not remove the retained fingerprint ConfigMap.
 
 ## Helmfile adoption
 
@@ -432,11 +387,11 @@ The invariants hold throughout:
   scripts `kubectl apply` the supplemental objects that the companions then own.
   `deploy.py` reads the releases of the four namespaces before its first write
   and stops, naming each namespace that holds a `demo-resources` release, on a
-  manual dispatch with `engine=scripts` and on a scheduled run alike
-  ([the engine switch](releases.md#the-engine-switch)). Until the schedule
-  switches to Helmfile, keep it paused: a scheduled run would only be refused.
-  Plan the `mode: digest` pull request to follow adoption closely, because there
-  is no daily refresh in between.
+  manual dispatch with `engine=scripts`
+  ([the engine switch](releases.md#the-engine-switch)). A scheduled run always
+  takes the Helmfile engine and refuses `live` image mode, so keep the schedule
+  paused until the `mode: digest` pull request merges. Plan it to follow adoption
+  closely, because there is no daily refresh in between.
 
 ### How the commands run and how they are rehearsed
 
@@ -512,10 +467,13 @@ step it checks what the step here promises. It also runs the scripts engine's
 reconcile (`deploy.reconcile`, with the stack script replaced by a stub, because
 the scripts install the real charts) as the same user: before adoption it runs;
 from the first companion install on, with a failed first install, with all four
-adopted (as a manual and as a scheduled run) and before each namespace's
+adopted and before each namespace's
 de-adoption it is refused after its release reads, naming exactly the namespaces
 that hold a companion release, with nothing written; and after the last
-namespace's de-adoption it runs again. A block marked `not-rehearsed` needs
+namespace's de-adoption it runs again. A scheduled run of it is refused at each of
+those stages before any read. Throughout the walk the retained
+`default/jaeger-demo-deployment-revisions` ConfigMap must stay the same object,
+at the same version and with the same data. A block marked `not-rehearsed` needs
 GitHub, OCI, the public demo or the real charts, and its marker says what the
 rehearsal does instead: a workflow dispatch becomes a call of
 `helmfile_deploy.reconcile` with the environment the dispatch gives the
@@ -636,10 +594,10 @@ None of these writes to the cluster. Keep every output in `$RECORD`.
    EOF
    ```
 
-   `DEMO_SCHEDULE_ENABLED` must be `false`, `DEMO_DEPLOY_ENGINE` must be absent and
+   `DEMO_SCHEDULE_ENABLED` must be `false` and
    the loop must print nothing. The later steps that refer to this check use only
    its loop, which must print nothing, and its pause command: after adoption
-   `DEMO_DEPLOY_ENGINE` is `helmfile`, and the schedule is enabled unless a step
+   the schedule is enabled unless a step
    paused it. To pause the schedule:
 
    <!-- not-rehearsed: GitHub repository variable -->
@@ -949,8 +907,8 @@ EOF
 ```
 
 The record must be this run's, at the reviewed commit, and show one plain install
-of an absent release to deployed revision 1, no
-fingerprint, both stacks verified where the namespace is an OTel one, and the
+of an absent release to deployed revision 1,
+both stacks verified where the namespace is an OTel one, and the
 planner must find nothing left to patch:
 
 <!-- rehearse: install-check -->
@@ -960,7 +918,7 @@ bash -euo pipefail <<'EOF'
 jq -e --arg ns "$ns" --arg run "$RUN_ID" --arg commit "$REVIEWED_COMMIT" '
   .run == $run and .configCommit == $commit and .event == "workflow_dispatch"
   and .outcome == "succeeded" and .operation == "install-companion"
-  and .companionNamespace == $ns and .fingerprints == []
+  and .companionNamespace == $ns
   and .verifiedStacks == (if $ns == "default" then ["oci"] else ["oci", "otel"] end)
   and ([.releases[] | [.id, .statusBefore, .method, .revisionAfter, .statusAfter]]
        == [[$ns + "/demo-resources", "absent", "install", 1, "deployed"]])' \
@@ -1001,9 +959,8 @@ EOF
 
 The engine reads the live Jaeger and HotROD references, runs a read-only diff of
 every release with the apply's own values and refuses the run if any would
-change, then applies each release, which changes nothing, verifies OCI and then
-OTel, and patches the five component fingerprints. The record must show exactly
-that:
+change, then applies each release, which changes nothing, and verifies OCI and
+then OTel. The record must show exactly that:
 
 <!-- rehearse: adoption-record -->
 ```bash
@@ -1013,7 +970,7 @@ jq -e --arg run "$RUN_ID" --arg commit "$REVIEWED_COMMIT" '
   .run == $run and .configCommit == $commit and .event == "workflow_dispatch"
   and .outcome == "succeeded" and .operation == "apply" and .imageMode == "live"
   and .compatibility == "live: not revalidated" and .verifiedStacks == ["oci", "otel"]
-  and (.releases | length) == 10 and (.fingerprints | length) == 5
+  and (.releases | length) == 10
   and all(.releases[]; .statusBefore == "deployed" and .method == "apply" and .changed == false
           and .revisionAfter == .revisionBefore)' "$RECORD/runs/$RUN_ID-$RUN_ATTEMPT/deploy-record.json"
 jq '.images' "$RECORD/runs/$RUN_ID-$RUN_ATTEMPT/deploy-record.json"
@@ -1061,7 +1018,7 @@ still be `companion-unadopted`. Repeat the health and functional checks. Record
 the two run URLs, their records, the captures and the reports in the release
 record. The human verification of this result is the phase 6 exit; record it in
 [MIGRATION.md](MIGRATION.md). Keep the schedule paused until the `mode: digest`
-change and the engine switch of phase 7.
+change of phase 7.
 
 ### Recover a failed release
 
@@ -1241,7 +1198,7 @@ EOF
 ```
 
 Then verify the stack's health and compare the identities with a capture taken
-before the rollback. Restore supplemental objects and fingerprint keys only from
+before the rollback. Restore supplemental objects only from
 reviewed captures. Record the rollback, its reason and how `main` was paired with
 it.
 
@@ -1492,7 +1449,9 @@ step 1 is what lifts the refusal for a namespace, so the scripts are the fallbac
 only once step 1 is done in every adopted namespace. The guard reads release
 records only: finish steps 2 to 4 in each namespace before a run uses
 `engine=scripts`, so that no object keeps ownership metadata of a release that
-no longer exists.
+no longer exists. The scripts run as a manual dispatch only and deploy the stack
+and scope each run names; keep the schedule paused while the cluster is de-adopted
+([the engine switch](releases.md#the-engine-switch)).
 
 ### Incidents and escalation
 
@@ -1533,4 +1492,4 @@ successful scheduled refresh and reviewed Renovate chart update, a healthy no-op
 apply, at least 24 hours of observation, and verified documentation/release
 procedures; the [final acceptance checklist](releases.md#final-acceptance-checklist)
 says what counts for each and how to check it. Post-adoption refactors then merge
-before core assets and legacy fingerprint state are retired.
+before core assets and the retained fingerprint ConfigMap are retired.

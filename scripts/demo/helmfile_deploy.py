@@ -121,8 +121,7 @@ FAILURES = {"guards": "Reading the configuration failed", "charts": "Verifying t
             "images": "Reading the image values failed", "read": "Reading the release state failed",
             "adoption": "The adoption no-op check could not be completed",
             "reconcile": "The Helm or Helmfile command for this release failed",
-            "verify": "The stack checks failed",
-            "fingerprints": "Recording the component fingerprints failed"}
+            "verify": "The stack checks failed"}
 
 
 class Refused(ValueError):
@@ -358,8 +357,7 @@ def record_gate_failure(env, root, gate):
     record = {"engine": "helmfile", "event": env.get("GITHUB_EVENT_NAME"), "run": env.get("GITHUB_RUN_ID"),
               "outcome": "refused", "imageMode": "digest", "configCommit": gate.get("configCommit"),
               "coreMain": gate.get("coreMain"), "imageGate": gate,
-              "releases": [], "verifiedStacks": [], "checks": {}, "fingerprints": [],
-              "evidenceSince": {},
+              "releases": [], "verifiedStacks": [], "checks": {}, "evidenceSince": {},
               "error": {"operation": "images", "release": None, "stack": gate.get("rejectedStack"), "type": gate["type"],
                         "message": "The Jaeger configuration gate rejected the candidate images"}}
     (Path(root) / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
@@ -738,8 +736,7 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
     record_path = root / RECORD
     record_path.unlink(missing_ok=True)
     record = {"engine": "helmfile", "event": env.get("GITHUB_EVENT_NAME"), "run": env.get("GITHUB_RUN_ID"),
-              "outcome": "refused", "releases": [], "verifiedStacks": [], "checks": {}, "fingerprints": [],
-              "evidenceSince": {}}
+              "outcome": "refused", "releases": [], "verifiedStacks": [], "checks": {}, "evidenceSince": {}}
     clock = clock or (lambda: datetime.now(timezone.utc))
     stage = {"operation": "guards", "release": None, "stack": None}
     wrote = []
@@ -775,10 +772,6 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
             record.update(coreMain=env.get("MAIN_SHA") if COMMIT.fullmatch(env.get("MAIN_SHA", "")) else None,
                           images=None, compatibility=NOT_USED)
         stage["operation"] = "read"
-        if operation == "apply":
-            state = run(["kubectl", "-n", "default", "get", "configmap", deploy.STATE, "--ignore-not-found",
-                         "-o", "json"], capture=True).stdout
-            require(state.strip(), f"The Helmfile engine requires the existing {deploy.STATE} ConfigMap")
         found = listings(run)
         if operation == "install-companion":
             pending = sorted(key for key, entry in listed_releases(found).items() if entry["status"].startswith("pending"))
@@ -854,14 +847,6 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
                 record["evidenceSince"][stack] = since.isoformat()
                 record["checks"][stack] = checks.verify(stack, since)
                 record["verifiedStacks"].append(stack)
-                if operation == "apply":
-                    # Keep the script engine's records current, one key at a time as deploy.py writes them.
-                    stage.update(operation="fingerprints", release=None, stack=stack)
-                    for name, (target, _, _) in deploy.COMPONENTS.items():
-                        if target == stack:
-                            patch = json.dumps({"data": {name: deploy.fingerprint(name, root)}})
-                            run(["kubectl", "-n", "default", "patch", "configmap", deploy.STATE, "--type=merge", "-p", patch])
-                            record["fingerprints"].append(name)
                 return True
             finally:
                 print("::endgroup::", flush=True)

@@ -114,11 +114,11 @@ jobs:
       JAEGER_OTEL_DEMO_DEPLOY_SCOPE: ${{ github.event.inputs.otel_deploy_scope || 'jaeger' }}
       RUN_PUBLIC_SMOKE_TESTS: "true"
       GITHUB_EVENT_NAME: ${{ github.event_name }}
-      # A scheduled run takes Helmfile only while the DEMO_DEPLOY_ENGINE repository variable is
-      # 'helmfile', and otherwise the scripts. A manual run takes its engine input, which
-      # defaults to helmfile. deploy.py itself refuses to run while a demo-resources companion
-      # release is installed.
-      DEPLOY_ENGINE: ${{ github.event_name == 'schedule' && (vars.DEMO_DEPLOY_ENGINE == 'helmfile' && 'helmfile' || 'scripts') || inputs.engine || 'helmfile' }}
+      # A scheduled run always takes the Helmfile engine; no repository variable selects it.
+      # A manual run takes its engine input, which defaults to helmfile. The scripts are the
+      # fallback after de-adoption: deploy.py refuses a scheduled run and any run while a
+      # demo-resources companion release is installed.
+      DEPLOY_ENGINE: ${{ github.event_name == 'schedule' && 'helmfile' || inputs.engine || 'helmfile' }}
       HELMFILE_OPERATION: ${{ inputs.helmfile_operation || 'apply' }}
       COMPANION_NAMESPACE: ${{ inputs.companion_namespace || 'none' }}
 
@@ -130,6 +130,11 @@ jobs:
           scripts|helmfile) ;;
           *) echo "Unknown deployment engine" >&2; exit 1 ;;
         esac
+        # Only the Helmfile engine deploys unattended.
+        if [[ "$GITHUB_EVENT_NAME" == schedule && "$DEPLOY_ENGINE" != helmfile ]]; then
+          echo "A scheduled run requires the Helmfile engine" >&2
+          exit 1
+        fi
         # A manual Helmfile run deploys only the commit its reviewer approved.
         if [[ "$DEPLOY_ENGINE" == helmfile && "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$EXPECTED_CONFIG_SHA" ]]; then
           echo "A manual Helmfile run requires expected_config_sha" >&2

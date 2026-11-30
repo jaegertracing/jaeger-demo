@@ -1018,38 +1018,57 @@ every release's revision. The fingerprints in
 but they hold no image digest and are not that state. A run that failed or was
 refused never becomes last-known-good, whatever it changed.
 
-Download the latest successful run's record and print what a return to it needs:
+The latest successful run of the workflow is not always that apply: it can be a
+companion install. The block walks the successful runs from the newest, skips
+one whose record is not a successful apply, and stops with an error at a run
+that has no record (an expired artifact, or a scripts-engine run), because the
+last-known-good state cannot then be read from the records:
 
 ```bash
 bash -euo pipefail <<'EOF'
-read -r id attempt < <(gh run list --repo jaegertracing/jaeger-demo --workflow ci-deploy-demo.yml \
-  --status success --limit 1 --json databaseId,attempt --jq '.[0] | "\(.databaseId) \(.attempt)"')
-record="deploy-record-$id-$attempt"
-gh run download "$id" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record"
-jq -e '.outcome == "succeeded" and .operation == "apply"' "$record/deploy-record.json"
-jq -r '"configuration \(.configCommit)",
+found=""
+while read -r id attempt; do
+  record="deploy-record-$id-$attempt"
+  if ! gh run download "$id" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record" 2>/dev/null; then
+    echo "Run $id succeeded but has no deployment record; the last-known-good state is not in the records" >&2
+    exit 1
+  fi
+  if jq -e '.outcome == "succeeded" and .operation == "apply"' "$record/deploy-record.json" >/dev/null; then
+    found=$record
+    break
+  fi
+  echo "Run $id: not a successful apply, skipped"
+done < <(gh run list --repo jaegertracing/jaeger-demo --workflow ci-deploy-demo.yml --status success \
+  --limit 20 --json databaseId,attempt --jq '.[] | "\(.databaseId) \(.attempt)"')
+: "${found:?No successful apply among the last 20 successful runs}"
+jq -r '"run \(.run), configuration \(.configCommit)",
   (.images | to_entries[] | .key as $stack | .value | to_entries[]
     | "\($stack) \(.key) \(.value.sourceCommit) \(.value.reference)"),
-  (.releases[] | "\(.id) revision \(.revisionAfter)")' "$record/deploy-record.json"
+  (.releases[] | "\(.id) revision \(.revisionAfter)")' "$found/deploy-record.json"
 EOF
 ```
 
 How to return to it depends on what has to go back:
 
-- **Images.** Dispatch a manual apply of the reviewed commit with
+- **Images, exactly.** The recorded revisions of `default/jaeger` and
+  `jaeger/jaeger` store the digest-pinned references, so
+  [Roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)
+  restores the recorded image bytes. The next apply resolves upstream `main`
+  again and undoes it: set `DEMO_SCHEDULE_ENABLED` to `false` first and keep it
+  there for as long as the images must stay.
+- **Images, by tag.** A manual apply of the reviewed commit with
   `jaeger_image_tag` and `hotrod_image_tag` set to the recorded source commits
-  ([which image a run selects](#images)). Compare the digests in the new record
-  with the recorded ones; a different digest under the same commit tag means the
-  tag was republished, so stop. The next scheduled run resolves upstream `main`
-  again: set `DEMO_SCHEDULE_ENABLED` to `false` for as long as the pinned images
-  must stay.
+  ([which image a run selects](#images)) resolves those tags again and applies
+  whatever digest they name now, before it writes its record. It restores the
+  recorded bytes only if neither tag was republished, and the comparison of the
+  new record's digests with the recorded ones comes after the change. Use it
+  when a rollback is not possible, and treat a differing digest as an incident.
 - **Configuration.** The workflow deploys only `main`, and a manual Helmfile run
   only the commit named by `expected_config_sha`. Return to an earlier
   configuration with a reviewed revert on `main`, never by dispatching an old
   commit.
-- **One release.**
-  [Roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)
-  uses the revisions the record lists. An OpenSearch downgrade is not a rollback.
+- **Any other release.** The same rollback procedure, with the revisions the
+  record lists. An OpenSearch downgrade is not a rollback.
 
 The artifact expires after 90 days. Copy what a return needs into the private
 release record while it can still be read.

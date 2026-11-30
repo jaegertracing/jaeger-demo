@@ -514,15 +514,20 @@ therefore changes nothing in the cluster, and `check` is not affected.
    dispatch **Reset OTel Demo OpenSearch Trace Data** with `operation=list`,
    which changes nothing, and require **Verify the deployment identity's
    access** to pass. For the scheduled identity only a scheduled run uses the
-   environment, so the proof is that step in the next scheduled run.
-5. Delete the old key from the OCI user. Record the date in the private release
-   record.
+   environment. If step 1 paused the schedule, set `DEMO_SCHEDULE_ENABLED` back
+   to `true` now, after the usual check of what the next run will deploy
+   ([merging a change](releases.md#merging-a-change)): a paused schedule skips
+   the run and proves nothing. The proof is that step passing in the next
+   scheduled run.
+5. Only after that proof, delete the old key from the OCI user. Record the date
+   in the private release record.
 
 **Revoke a key that may be exposed.** Delete it from the OCI user first: that
 takes effect without any change to GitHub or the cluster, and every later run of
 that identity fails at its first authenticated call to the cluster. Set `DEMO_SCHEDULE_ENABLED`
 to `false` if it is the scheduled identity. Then rotate as above, starting at
-step 2, and review what the identity could reach
+step 2; step 4 enables the schedule again and proves the replacement key. Review
+what the identity could reach
 ([what a holder can reach](#what-a-holder-can-reach)) against the Helm history of
 the ten releases and the workflow runs since the exposure.
 
@@ -533,11 +538,26 @@ user's API keys, and require `0 difference(s)` from `check --identity manual`.
 `bindings` always names a manual user, so replacing that one means binding its
 successor in the same command.
 
-**Rotate a Slack webhook.** Create the new webhook in the Slack app, set
-`SLACK_WEBHOOK_URL`, and replace the `url` key of
-`default/alertmanager-slack-webhook` the way the Secret was created. Alertmanager
-reads the mounted file again without a restart. Then revoke the old webhook in
-Slack.
+**Rotate a Slack webhook.** Create the new webhook in the Slack app and set
+`SLACK_WEBHOOK_URL`. The command that first created
+`default/alertmanager-slack-webhook` fails with `AlreadyExists` on an existing
+Secret, so an administrator replaces its `url` key in place, reading the value
+without echo and passing it on standard input:
+
+```bash
+read -rs SLACK_WEBHOOK_URL
+```
+
+```bash
+printf '%s' "$SLACK_WEBHOOK_URL" | kubectl -n default create secret generic alertmanager-slack-webhook --from-file=url=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - && unset SLACK_WEBHOOK_URL
+```
+
+Kubernetes refreshes the mounted file, so Alertmanager needs no restart. Before
+revoking the old webhook in Slack, prove both paths through the new one: a
+workflow notification (the next smoke-check state change, or a failed run), and
+an Alertmanager test alert labelled `notify: slack` that arrives in
+`#jaeger-operations`. Revoking first would silence the disk alerts if the
+replacement did not take.
 
 ## Changing the role
 

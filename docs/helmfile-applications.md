@@ -174,8 +174,12 @@ it as the deployer identity from the
   manual change with an approved patch. Or, only for a field that a controller or
   the API server writes, add a reason code with its tests.
 - A `missing` object is one the render expects and the cluster lacks. Do not
-  recreate it by hand: the next apply creates it, and its absence is itself the
-  finding to explain.
+  recreate it by hand, and do not expect the next apply to: helm-diff compares
+  the render with the release's stored manifest, not with the live objects, so a
+  release whose stored manifest still lists the object can show no change and be
+  skipped. Explain the absence first. The repair is a separately approved action
+  on the affected release, followed by another report that finds nothing
+  missing.
 
 `scripts/demo/live_drift_test.py` runs the comparison without credentials against the sanitized fixture in `scripts/demo/testdata/live-drift`: `rendered.yaml` holds rendered objects by release, `live.yaml` holds live objects by identity (`null` for a 404) and `expected.yaml` holds each identity's class, reasons and unexplained fields. Every UID, address and secret in it is fake.
 

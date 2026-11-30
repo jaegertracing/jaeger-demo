@@ -34,29 +34,30 @@ configure cluster access or call the cluster, and install the OCI CLI with
 required hashes before the first of them
 ([where the workflows use the API key](../../docs/deployer-access.md#where-the-workflows-use-the-api-key)).
 
-`deploy.py` fingerprints each component's deployment inputs and records successful
-revisions in the `default/jaeger-demo-deployment-revisions` ConfigMap, patching
-only that component's key; a first manual install creates the ConfigMap. Failed
-revisions are not recorded, so the next reconciliation retries them. The daily
-run also refreshes Jaeger and HotROD snapshots in both demos. A missing component key selects that component. Scheduled runs require the
-existing revision ConfigMap and existing Helm releases, upgrade in place only,
-and refuse a release in a `pending-*` state. A partial failure does
-not prevent independent components from deploying, but OpenSearch failure blocks
-the dependent OTel Jaeger and application updates in that run. Before any write,
-on every event, `deploy.py` lists the releases of each of the four release
+`deploy.py` is the scripts engine: it runs the stack scripts for the components a
+manual run names by stack and scope. It is the fallback after de-adoption and keeps
+no state. It runs only as a manual dispatch or from a shell and refuses a scheduled
+run, because nothing in it selects components for an unattended one. A partial
+failure does not prevent independent components from deploying, but an OpenSearch
+failure blocks the dependent OTel Jaeger and application updates in that run.
+Before any write, `deploy.py` lists the releases of each of the four release
 namespaces and refuses to run while one holds a `demo-resources` companion
 release, whose objects the Helmfile engine owns; the error names the namespace
 ([the engine switch](../../docs/releases.md#the-engine-switch)).
 
-`helmfile_deploy.py` is the Helmfile engine of the same `deploy` job. A scheduled
-run uses it only while the repository variable `DEMO_DEPLOY_ENGINE` is `helmfile`.
-A manual run uses it unless it sets `engine=scripts`, and requires
-`expected_config_sha`. `prepare` builds the lock-verified
+Until [#204](https://github.com/jaegertracing/jaeger-demo/issues/204) `deploy.py`
+fingerprinted each component's inputs, selected changed components on a schedule
+and recorded each success in the `default/jaeger-demo-deployment-revisions`
+ConfigMap. Neither engine reads or writes that ConfigMap now. It stays in the
+cluster until its separately approved retirement; do not delete it.
+
+`helmfile_deploy.py` is the Helmfile engine of the same `deploy` job. Every
+scheduled run uses it. A manual run uses it unless it sets `engine=scripts`, and
+requires `expected_config_sha`. `prepare` builds the lock-verified
 `.helmfile-locked.yaml`, `images` resolves and validates digest-mode images before
 any step holds the OCI API key, `diff` reports changes read-only, and `reconcile`
 applies all ten releases, OCI before OTel, through `release_phases.py`, verifies
-both stacks even when nothing changed, patches the fingerprints above for each
-verified stack and writes `deploy-record.json`. No run restarts the trace generators:
+both stacks even when nothing changed and writes `deploy-record.json`. No run restarts the trace generators:
 each rolls with its companion release when the `checksum/trace-script` annotation in
 its pod template changes ([trace generator script](../../docs/releases.md#trace-generator-script)).
 A `live` apply and a companion install change no pod template. A companion install first requires every

@@ -12,15 +12,14 @@ it does not create a second Jaeger product version or image-publishing pipeline.
 
 ## Current stage
 
-The extraction retains the existing shell scripts and Python reconciler.
-Manual deployments use a reviewed GitHub environment. The
-[script schedule](cutover.md#review-scheduled-scope) runs the same `deploy` job
-and reconciler in its own environment, `demo-scheduled`, behind the
-`DEMO_SCHEDULE_ENABLED` switch. The same job can run the
-[Helmfile engine](#helmfile-engine) instead of the scripts. Scheduled runs take
-the scripts until `DEMO_DEPLOY_ENGINE` is `helmfile`, manual runs take Helmfile
-unless they set `engine=scripts`, and once a companion release is installed the
-scripts refuse to run
+The extraction retains the existing shell scripts, which `scripts/demo/deploy.py`
+runs for a manual deployment. Manual deployments use a reviewed GitHub environment.
+The [schedule](cutover.md#review-scheduled-scope) runs the same `deploy` job in its
+own environment, `demo-scheduled`, behind the `DEMO_SCHEDULE_ENABLED` switch, and
+always with the [Helmfile engine](#helmfile-engine). A manual run takes Helmfile
+too unless it sets `engine=scripts`. The scripts engine is a manual-only fallback:
+it refuses a scheduled run, and once a companion release is installed it refuses
+to run at all
 ([the engine switch](#the-engine-switch),
 [Helmfile conversion](https://github.com/jaegertracing/jaeger-demo/issues/1)). The
 generated bundle and read-only `plan` operation of the earlier design are retired
@@ -60,7 +59,7 @@ commit tag, or with an explicit published commit tag. A missing explicit tag fai
 without this hint. Only the daily schedule falls back to the newest published tag
 on its own.
 
-The script reconciler can deploy OTel before OCI and continue independent
+The scripts engine can deploy OTel before OCI and continue independent
 components after a failure. The stricter OCI-before-OTel failure gate is a Helmfile
 requirement, not an extraction guarantee. Existing public smoke checks also do not
 replace the complete health acceptance below.
@@ -127,9 +126,10 @@ unchanged. Scheduling still requires its separate scope/access decision.
 After the run, append its URL, actual inputs, changed releases, resulting Helm
 revisions, image digests, checks and outcomes. A Helmfile run writes these itself
 ([deployment record](#deployment-record)). Mark it successful only after the
-functional checks pass. The existing `default/jaeger-demo-deployment-revisions`
-ConfigMap stores component fingerprints; it is not a complete release record or
-an authoritative last-known-good image-digest store.
+functional checks pass. The retained `default/jaeger-demo-deployment-revisions`
+ConfigMap holds the component fingerprints of the removed reconciler. No engine
+reads or updates it, and it is not a release record or a last-known-good
+image-digest store ([the engine switch](#the-engine-switch)).
 
 Keep a sanitized release summary with the configuration history. Keep detailed
 operational records privately through migration acceptance and while any recorded
@@ -177,16 +177,9 @@ written:
 ## Daily component updates
 
 The scheduled run is the `deploy` job of `ci-deploy-demo.yml` on `main`, in the
-`demo-scheduled` environment. [The engine switch](#the-engine-switch) decides what
-that job runs: `scripts/demo/deploy.py` unless the repository variable
-`DEMO_DEPLOY_ENGINE` is `helmfile`, and the [Helmfile engine](#helmfile-engine)
-while it is. Read the variable before you read a scheduled run, because the two
-engines select, verify and record differently:
-
-<!-- not-rehearsed: reads a repository variable from GitHub -->
-```bash
-gh variable get DEMO_DEPLOY_ENGINE --repo jaegertracing/jaeger-demo
-```
+`demo-scheduled` environment. It always runs the [Helmfile engine](#helmfile-engine)
+([the engine switch](#the-engine-switch)). No repository variable selects the
+engine; `DEMO_SCHEDULE_ENABLED` only turns the schedule on and off.
 
 Under either engine the run resolves the Jaeger and HotROD snapshot images from
 upstream `main` when it starts and uses the reviewed configuration on main.
@@ -208,48 +201,35 @@ require each release to be `deployed` at its chart pin and read the
 application version with `helm get metadata`, which uses the Helm release
 Secret reads the upgrade already needs.
 
-### With the scripts engine
+### Components and the scripts engine
 
-The run calls `scripts/demo/deploy.py`, as a manual `engine=scripts` run does, and
-resolves the Jaeger and HotROD snapshot tags independently. Both Jaeger releases
-refresh daily. Each successful component records its fingerprint by merge-patching
-only its own key in `default/jaeger-demo-deployment-revisions`; a first manual
-install creates the ConfigMap.
+The table lists the six application releases by component. Its actions and checks
+are what `scripts/demo/deploy.py` does for a component, in a manual
+`engine=scripts` run only: the scripts engine deploys the components the run names
+by stack and scope, keeps no state and refuses a scheduled run
+([the engine switch](#the-engine-switch)). The Helmfile engine applies the same
+six releases and the four companions as described
+[below](#with-the-helmfile-engine).
 
-| Component | Helm releases | Daily action and checks |
+| Component | Helm releases | Action and checks of a scripts-engine run |
 | --- | --- | --- |
-| OpenSearch | `opensearch/opensearch`, `opensearch/opensearch-dashboards` | On input changes, upgrade OpenSearch on its existing PVC, wait for the StatefulSet, then upgrade Dashboards and wait for its Deployment. The Dashboards Pod is Ready only when its status API answers 200. Check the database and Dashboards versions against each chart's application version and write/read a fresh trace before recording success. The public Dashboards status is read up to 30 times, two seconds apart, while the route answers 502, 503 or 504 or the connection fails. After a Dashboards rollout, also run the [console and menu check](../examples/otel-demo/README.md#verifying-the-deployment). |
+| OpenSearch | `opensearch/opensearch`, `opensearch/opensearch-dashboards` | Upgrade OpenSearch on its existing PVC, wait for the StatefulSet, then upgrade Dashboards and wait for its Deployment. The Dashboards Pod is Ready only when its status API answers 200. Check the database and Dashboards versions against each chart's application version and write/read a fresh trace before recording success. The public Dashboards status is read up to 30 times, two seconds apart, while the route answers 502, 503 or 504 or the connection fails. After a Dashboards rollout, also run the [console and menu check](../examples/otel-demo/README.md#verifying-the-deployment). |
 | OTel Jaeger and HotROD | `jaeger/jaeger` | Refresh published snapshots, verify collector and HotROD endpoints, generator rollout, public query and UI. Check Helm ownership and update HotROD in place. An immutable selector change needs a separate reviewed migration. |
-| OTel sample application | `otel-demo/otel-demo` | On input changes, upgrade the reviewed chart and values, then verify the collector agent, frontend and load generator. After a rollout, also run the [control-interface check](../examples/otel-demo/README.md#verifying-the-deployment). |
+| OTel sample application | `otel-demo/otel-demo` | Upgrade the reviewed chart and values, then verify the collector agent, frontend and load generator. After a rollout, also run the [control-interface check](../examples/otel-demo/README.md#verifying-the-deployment). |
 | OCI Jaeger and HotROD | `default/jaeger` | Refresh published snapshots, verify Jaeger, HotROD and generator rollouts, public HotROD dispatch and the Jaeger services API. Check the UI during post-run verification. |
-| OCI monitoring | `default/prometheus` | On input changes, upgrade the reviewed monitoring chart and values, and wait for Grafana rollout. Check the public Grafana health endpoint as part of operator verification. The next scheduled run applies a merged chart or values change unattended; to upgrade under review instead, set `DEMO_SCHEDULE_ENABLED` to `false` before merging and follow [When a change alters a release's objects](#when-a-change-alters-a-releases-objects). |
+| OCI monitoring | `default/prometheus` | Upgrade the reviewed monitoring chart and values, and wait for Grafana rollout. Check the public Grafana health endpoint as part of operator verification. The next scheduled run applies a merged chart or values change unattended; to upgrade under review instead, set `DEMO_SCHEDULE_ENABLED` to `false` before merging and follow [When a change alters a release's objects](#when-a-change-alters-a-releases-objects). |
 
-A scheduled run selects both Jaeger components and every component whose
-fingerprint differs from its key in the ConfigMap, including a missing key. It
-requires that ConfigMap and the existing releases, and upgrades in place only:
-it installs no release and creates no namespace. Both Jaeger releases must have
-Helm status `deployed`. Any other release may be `deployed` or `failed`, and a
-failed one is upgraded in place. A release in a `pending-*` state is refused until
-an operator repairs it. Charts install only from archives whose SHA-256 matches
-`scripts/demo/chart-archives.lock.json`, checked before any cluster change. A change
-that adds, removes or renames an object is applied like any other once the
-deployer role covers it. See
-[When a change alters a release's objects](#when-a-change-alters-a-releases-objects).
+A scripts-engine run deploys exactly the components its `demo_stack` and
+`otel_deploy_scope` inputs name; nothing compares inputs with an earlier run.
+Charts install only from archives whose SHA-256 matches
+`scripts/demo/chart-archives.lock.json`, checked before any cluster change. An
+OpenSearch upgrade runs in place on the existing PVC and takes no backup, and an
+OpenSearch engine upgrade cannot be rolled back with Helm.
 
-Once the schedule is enabled, a merged change to the OpenSearch and Dashboards
-charts is applied in place by the next scheduled run, on the existing PVC and
-without a backup. The run compares the data PVC and its bound volume before and
-after the upgrade. To apply an engine upgrade under review instead, merge after
-the 13:00 UTC run or pause the schedule, dispatch the manual
-`otel` / `opensearch` upgrade, and let it finish. A manual upgrade takes no
-backup either, and an OpenSearch engine upgrade cannot be rolled back with Helm.
-Its successful result records the OpenSearch fingerprint, so the next
-scheduled run does not select OpenSearch again.
-
-An OpenSearch failure holds both dependent OTel components. Independent OCI
-updates may succeed in the same run. A failed component keeps its preceding
-fingerprint. Inspect each component outcome and its live Helm history before a
-retry, especially when OpenSearch upgraded before Dashboards failed.
+An OpenSearch failure holds both dependent OTel components of the same run.
+Independent OCI components may still succeed. Inspect each component outcome and
+its live Helm history before a retry, especially when OpenSearch upgraded before
+Dashboards failed.
 
 ### With the Helmfile engine
 
@@ -257,7 +237,7 @@ A scheduled Helmfile run is an `apply` in `digest` mode. It refuses `live` mode 
 installs no release ([images](#images)). An operator sees four differences from the
 scripts:
 
-- **Selection.** No fingerprint selects components. Every run applies all ten
+- **Selection.** Nothing selects components. Every run applies all ten
   releases, the six application releases of the table above and the four
   `demo-resources` companions, each alone, and `helm diff` decides which ones
   change. A `deployed` release with an empty diff keeps its revision. A `failed`
@@ -276,8 +256,7 @@ scripts:
   rejection writes `deploy-record.json`, and the job uploads it. A run that fails
   in an earlier step, such as the toolchain or chart preparation or the access
   check, never reaches reconcile and leaves no record: read the failed step's log
-  instead. A stack's component fingerprints are patched only after its checks
-  pass, to keep the scripts' ConfigMap current for a later return to them.
+  instead.
 
 [What a Helmfile run does](#what-a-helmfile-run-does) lists the steps and checks,
 [when a Helmfile run fails](#when-a-helmfile-run-fails) the failure cases, and
@@ -287,7 +266,7 @@ control-interface check and the public Grafana health endpoint) do not depend on
 the engine.
 
 A merged change to the OpenSearch and Dashboards charts is applied in place by the
-next scheduled run under this engine too, on the existing PVC and without a backup,
+next scheduled run, on the existing PVC and without a backup,
 and the run requires the data claim and its volume to be unchanged afterwards. To
 apply it under review instead, merge after the 13:00 UTC run or pause the schedule,
 and dispatch a manual `engine=helmfile` apply. That run ignores `demo_stack` and
@@ -299,15 +278,10 @@ and dispatch a manual `engine=helmfile` apply. That run ignores `demo_stack` and
 Before activation, review the scope read-only with the schedule disabled. After
 activation, use the first actual scheduled run to accept the deployment, and
 record its run URL. The scheduled failure notification includes the run ID in
-`#jaeger-operations`. Accept the run by the engine it took.
+`#jaeger-operations`
+([activation and first-run criteria](cutover.md#review-scheduled-scope)).
 
-**Scripts engine.** Reconcile the six releases and five component fingerprints
-with the pre-run record, and verify fresh traces, public health, TLS and storage
-bindings.
-[Activation and first-run criteria](cutover.md#review-scheduled-scope)
-
-**Helmfile engine.** Six releases and five fingerprints leave out the four
-companions, so accept on the run's own record. A re-run is a new attempt of the
+Accept on the run's own record. A re-run is a new attempt of the
 same run with its own artifact, `deploy-record-<run id>-<attempt>`, and the record
 names the run but not the attempt. The first block therefore reads the run's
 latest attempt, requires the run to be completed and successful, and downloads
@@ -328,8 +302,7 @@ EOF
 ```
 
 The second block reads that record and requires a scheduled digest-mode apply
-that succeeded, verified OCI before OTel, left all ten releases `deployed` and
-patched the five fingerprints:
+that succeeded, verified OCI before OTel and left all ten releases `deployed`:
 
 <!-- rehearse: scheduled-record -->
 ```bash
@@ -340,8 +313,7 @@ jq -e --arg run "$RUN_ID" '
   .run == $run and .event == "schedule" and .outcome == "succeeded"
   and .operation == "apply" and .imageMode == "digest"
   and .verifiedStacks == ["oci", "otel"]
-  and (.releases | length) == 10 and all(.releases[]; .statusAfter == "deployed")
-  and (.fingerprints | length) == 5' "$record"
+  and (.releases | length) == 10 and all(.releases[]; .statusAfter == "deployed")' "$record"
 jq -r '.releases[] | [.id, .revisionBefore, .revisionAfter, .changed] | @tsv' "$record"
 echo "Accepted on attempt $RUN_ATTEMPT of run $RUN_ID"
 EOF
@@ -407,8 +379,8 @@ reports a cancelled scheduled run:
 1. Open the run and confirm that its job has no steps and that another writer
    was created while it waited. A run with steps is a different failure; follow
    the rest of this section.
-2. Decide whether the update can wait a day. The next scheduled run selects both
-   Jaeger components and every component whose fingerprint still differs, so the
+2. Decide whether the update can wait a day. The next scheduled run applies all
+   ten releases at the current `main`, so the
    skipped update is applied then and no merged change is lost. If it can wait,
    nothing more is needed.
 3. To apply it the same day, first list the writers that are running or waiting
@@ -434,8 +406,8 @@ reports a cancelled scheduled run:
 
 What a failed run leaves behind:
 
-- A failed component's fingerprint is not recorded, so the next run selects and
-  retries it. Components that succeeded in the same run keep their new keys.
+- No engine records what a run deployed in the cluster. The next scheduled run
+  applies every release again, so a release that failed is retried then.
 - An OpenSearch failure blocks the dependent OTel components in that run.
 - An OpenSearch component that fails with `Public Dashboards status was
   unavailable after 30 attempts` had already upgraded both releases: the public
@@ -457,13 +429,13 @@ pause future scheduled jobs while inspecting a failure. Check queued and running
 writers separately and let an active Helm transaction finish before rolling back.
 Preserve the failed run's diagnostics and compare actual release state with the
 recorded prior revisions. Inspect a pending Helm operation before deciding how
-to recover it. [Pause and resume the script schedule](cutover.md#review-scheduled-scope).
+to recover it. [Pause and resume the schedule](cutover.md#review-scheduled-scope).
 
 For an application release, a previously recorded revision can be restored with
 `helm rollback` after verifying that its values, images and external dependencies
 remain usable. Use the namespace as well as the release name because two releases
 are named `jaeger`. Follow the exact recorded rollback procedure, then repeat the
-functional checks. Restore supplemental resources and fingerprint state only from
+functional checks. Restore supplemental resources only from
 reviewed pre-run captures and only after verifying the resulting deployment.
 
 OpenSearch downgrade, `clean`, `cleanup.sh`, namespace deletion and PVC deletion
@@ -587,14 +559,12 @@ not start, and it does not replace the data volume.
 
 ### After the backup tooling was removed
 
-The removal changes `examples/otel-demo/deploy-all.sh`, which is a fingerprint
-input of every OTel component, and drops `recovery_policy.py` from the OpenSearch
-inputs. The first scheduled run after the merge therefore selects `opensearch`,
-`otel-jaeger` and `otel-demo`, and upgrades `opensearch`, `opensearch-dashboards`
-and `otel-demo` in place with unchanged charts and values. To do that under
-review instead, pause the schedule before merging and dispatch the
-`otel` / `opensearch` and `otel` / `otel-demo` upgrades manually
-([merging a change](#merging-a-change)).
+The removal changed `examples/otel-demo/deploy-all.sh`. The schedule ran the
+scripts engine then, which selected components by a fingerprint of their inputs,
+so the first scheduled run after the merge upgraded `opensearch`,
+`opensearch-dashboards` and `otel-demo` in place with unchanged charts and values.
+No engine selects by fingerprint any more
+([the engine switch](#the-engine-switch)).
 
 Two operator steps followed the merge, and neither blocked a deployment. Both
 are done on the hosted cluster
@@ -686,26 +656,42 @@ follows, and the recovery, rollback and de-adoption steps
 
 | Run | Engine |
 | --- | --- |
-| Scheduled | `helmfile` only while the repository variable `DEMO_DEPLOY_ENGINE` is `helmfile`; otherwise, and while it is unset, the scripts |
+| Scheduled | Always `helmfile`. No repository variable or input changes it |
 | Manual | The `engine` input, default `helmfile` |
 
-The job sets `DEPLOY_ENGINE` from these. With `scripts` the job runs exactly the
+The job sets `DEPLOY_ENGINE` from these, and its first step fails a scheduled run
+whose engine is anything but `helmfile`. With `scripts` the job runs exactly the
 script path: the Helmfile steps are skipped and **Reconcile demo components** runs
 `deploy.py`.
 
-`DEMO_DEPLOY_ENGINE` is `helmfile` only on a cluster whose manual adoption and
-no-op apply are verified ([migration plan](MIGRATION.md) phase 6), and only while
-[helmfile/images.yaml](../helmfile/images.yaml) is `mode: digest`: a scheduled run
-refuses `live` mode, so with `live` every scheduled run would stop at
+A scheduled run refuses `live` image mode, so
+[helmfile/images.yaml](../helmfile/images.yaml) stays `mode: digest` while the
+schedule is enabled; with `live` every scheduled run would stop at
 **Resolve and validate images**.
+
+The scripts engine is the manual fallback after de-adoption. It deploys the
+components a run names by `demo_stack` and `otel_deploy_scope`, and it keeps no
+state. `deploy.py` refuses any event but a manual dispatch, and a shell run, before
+it reads anything: nothing in it can decide what an unattended run deploys.
+
+Until [#204](https://github.com/jaegertracing/jaeger-demo/issues/204) the scripts
+engine was a reconciler. It fingerprinted each component's inputs, selected the
+changed components on a schedule and recorded each success in the ConfigMap
+`default/jaeger-demo-deployment-revisions`, and the Helmfile engine patched the
+same five keys. Both are gone. The ConfigMap itself stays in the cluster, with the
+keys it last held, until its separately approved retirement
+([migration plan](MIGRATION.md#9-core-removal)). No workflow or script reads,
+patches, creates or deletes it, apart from the handover check that it exists
+([handover](cutover.md#check-the-restricted-handover-path)). Do not delete it.
+The repository variable `DEMO_DEPLOY_ENGINE` is no longer read and can be deleted.
 
 The scripts engine refuses to run while Helm holds a `demo-resources` companion
 release in any of the four release namespaces
 ([#158](https://github.com/jaegertracing/jaeger-demo/issues/158)). The companions
 own the supplemental ingresses, Services and trace generators, and the scripts
 would `kubectl apply` those objects.
-`deploy.py` checks before its first write, on every route it has: a scheduled
-run, a manual dispatch, the reviewed handover and a clean reinstall.
+`deploy.py` checks before its first write, on every route it has: a manual
+dispatch, the reviewed handover and a clean reinstall.
 
 - **What it reads.** `helm list -n <namespace> --max 0 -o json` for `default`,
   `jaeger`, `opensearch` and `otel-demo`, one namespace at a time, because the
@@ -720,8 +706,8 @@ run, a manual dispatch, the reviewed handover and a clean reinstall.
 - **What a refused run looks like.** **Reconcile demo components** fails with an
   error annotation that names each namespace holding a companion release and its
   status, and says that the Helmfile engine is required. The run has read the
-  releases and written nothing: no `kubectl apply`, no `helm upgrade` and no
-  fingerprint. Dispatch again with `engine=helmfile`
+  releases and written nothing: no `kubectl apply` and no `helm upgrade`.
+  Dispatch again with `engine=helmfile`
   and `expected_config_sha`, as below. A release read that fails, for example on
   a denied request, stops the run the same way and is never taken as an absent
   release.
@@ -736,20 +722,20 @@ run, a manual dispatch, the reviewed handover and a clean reinstall.
   ([deployer access](deployer-access.md)), does not pass through `deploy.py`.
   On a cluster with a companion release, do not run one.
 
-So on an adopted cluster a manual dispatch with `engine=scripts` is refused, and
-so is a scheduled run while `DEMO_DEPLOY_ENGINE` is not `helmfile`.
+So on an adopted cluster a manual dispatch with `engine=scripts` is refused.
 
 Going back to the scripts is therefore not a switch flip once a companion is
 installed. First pause the schedule and let every queued or running writer finish
 ([failure handling](#failure-handling)), then complete
 [De-adopt companion releases](cutover.md#de-adopt-companion-releases) for each
-adopted namespace, and only then unset `DEMO_DEPLOY_ENGINE` or dispatch with
+adopted namespace, and only then dispatch with
 `engine=scripts`. Step 1 of de-adoption deletes the release records, which is
 what lifts the refusal; complete the remaining steps as well, because the guard
-does not check that the ownership metadata was removed. A verified Helmfile apply patches the five component
-fingerprints in `default/jaeger-demo-deployment-revisions` one key at a time, as
-`deploy.py` does, so the first script run after that does not select components
-only because Helmfile deployed them.
+does not check that the ownership metadata was removed. Keep the schedule paused
+while the cluster is de-adopted: a scheduled run takes the Helmfile engine, which
+refuses an absent companion release instead of installing it, and the scripts take
+no scheduled run. A scripts run deploys only what its inputs name, so dispatch each
+stack and scope that has to move.
 
 A manual Helmfile run requires `expected_config_sha`, and the first step refuses
 the run without it. A reviewer approves it in `demo-apply` as usual:
@@ -858,8 +844,7 @@ the pinned tools for every Helm and Helmfile call:
    `HELMFILE_KUBE_CONTEXT`, `HELMFILE_NAMESPACE`, `HELMFILE_ENVIRONMENT` or
    `HELMFILE_HELM_BINARY`, as `diff` does. It checks again that `.helmfile-locked.yaml` is current, that each archive
    it names still matches the lock and that the Jaeger chart is at its pinned commit.
-2. Reads, without writing: on an apply the image values and
-   `default/jaeger-demo-deployment-revisions`, which it requires; one `helm list`
+2. Reads, without writing: on an apply the image values; one `helm list`
    per release namespace; `helm history --max 1` for each selected release, which
    must agree with the listing in status and revision; for a companion install the
    checks above; and the OpenSearch data claim and volume.
@@ -898,8 +883,7 @@ the pinned tools for every Helm and Helmfile call:
    Deployment of the stack must run exactly the expected reference, and each of its
    ready Pods one of that image's registry digests (`live_observation.py`): the
    validated selection in `digest` mode, the references read at the start in `live`
-   mode. A mismatch fails the stack before it is recorded or its fingerprints are
-   patched. OCI: rollouts of `jaeger`, `jaeger-hotrod`, `trace-generator`
+   mode. A mismatch fails the stack before it is recorded as verified. OCI: rollouts of `jaeger`, `jaeger-hotrod`, `trace-generator`
    and `prometheus-grafana`, then `stack_health.py --stack oci`. OTel: rollouts of
    OpenSearch, Dashboards, Jaeger, HotROD, the generator, the collector agent, the
    frontend and the load generator; the OpenSearch data claim and volume unchanged;
@@ -946,8 +930,9 @@ the pinned tools for every Helm and Helmfile call:
    orders completed in the minutes after the change. It cannot see a fault that
    develops later; the [smoke check](../scripts/demo/README.md#scheduled-smoke-check)
    covers that.
-6. On an apply, after a stack's checks pass, patches that stack's component
-   fingerprints.
+6. Records nothing in the cluster. It neither reads nor patches
+   `default/jaeger-demo-deployment-revisions`, the retained record of the removed
+   fingerprint reconciler ([the engine switch](#the-engine-switch)).
 
 To see what a run would change, run the same preparation and then the read-only
 `diff` with a kubeconfig for the cluster. Like reconcile, it first checks that
@@ -1012,7 +997,6 @@ deployer kubeconfig the runbook writes
   revision first ([recover a failed release](cutover.md#recover-a-failed-release)).
   An upgrade that fails on an immutable StatefulSet field needs
   [its own repair](cutover.md#repair-an-immutable-statefulset-field).
-  Fingerprints are patched only for a stack that passed its checks.
 - **`otel-demo/otel-demo` fails at Helm's wait and a new `flagd` Pod is not Ready**:
   its readiness probe reads `/readyz` on flagd's management port, which answers 200
   only once the flag file is read, so a `flagd` that starts without syncing never
@@ -1063,8 +1047,7 @@ revision before, method, revision after and whether it changed, the stack check
 results with the running image references, the time each stack's health
 evidence had to be newer than (`evidenceSince`, written before the stack's checks
 start, so a failed verification keeps it; a passed check repeats it as
-`evidenceSinceUTC`), the patched
-fingerprints and the outcome. When Helm's history cannot be read after a write,
+`evidenceSinceUTC`) and the outcome. When Helm's history cannot be read after a write,
 the revision after and `changed` are recorded as unknown (`null`), never as a
 change. A refusing adoption gate is recorded with its name (`live-diff` or
 `companion-drift`), the release, and for a companion the identity and class of each

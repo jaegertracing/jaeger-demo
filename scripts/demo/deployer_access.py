@@ -57,9 +57,9 @@ ROLE_REFS = {
 # flag. The first companion install passes --server-side=true, and a companion upgrade passes
 # it with --force-conflicts (#222): the same apply patch with its force parameter set, which
 # asks for no further verb.
-# Both identities run every row but the first companion install: the scheduled one once
-# DEMO_DEPLOY_ENGINE=helmfile. The deploy driver (#73) refuses a companion install on a
-# schedule, so that row is the manual identity's only.
+# Both identities run every row but the first companion install: every scheduled run takes
+# the Helmfile engine. The deploy driver (#73) refuses a companion install on a schedule, so
+# that row is the manual identity's only.
 HelmfileCommand = namedtuple("HelmfileCommand", "command code verbs identities why")
 BOTH = ("scheduled", "manual")
 HELMFILE_COMMANDS = (

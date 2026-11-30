@@ -38,8 +38,8 @@ release records. The public smoke check would not see that. So:
 
 1. Delete every binding and policy first.
 2. Delete the parameters, the namespace and the CRD only after that.
-3. Never delete `default/jaeger-demo-deployment-revisions`. The deployment still
-   uses it.
+3. Never delete `default/jaeger-demo-deployment-revisions`. No engine reads it
+   since [#204](https://github.com/jaegertracing/jaeger-demo/issues/204), and it is retained until its separately approved retirement.
 
 `jaeger-demo-immutable-approval` also denies deleting the approval objects for
 every user, so a namespace delete attempted before the policies are gone stays in

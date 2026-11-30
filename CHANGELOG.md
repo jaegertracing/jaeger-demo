@@ -111,7 +111,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   script install creates it again. OpenSearch still runs without
   authentication and ignores the credentials; this prepares the read-only public
   Dashboards. The Jaeger configuration gate accepts that one Secret reference
-  ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),
+  ([#216](https://github.com/jaegertracing/jaeger-demo/pull/216),
   refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 
 ## 2026-11-29

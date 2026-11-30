@@ -95,8 +95,12 @@ The inventory can be reviewed independently of selecting Gateway API, another
 Ingress controller or an OCI-specific service. None is selected here. The owner
 and distribution are recorded above. The owner has decided to keep the current
 community ingress-nginx controller. No replacement is planned in this migration.
-This is an accepted risk for a public demo whose data is disposable and which
-holds no credentials behind its routes. Revisit the decision if an exploitable
+This is an accepted risk for a public demo whose data is disposable. Since the
+OpenSearch security plugin was enabled
+([#42](https://github.com/jaegertracing/jaeger-demo/issues/42)), the cluster
+holds the OpenSearch accounts' passwords in Secrets behind those routes
+([OpenSearch credentials](releases.md#opensearch-credentials)); they grant
+access to the disposable trace data only. Revisit the decision if an exploitable
 ingress-nginx CVE is published, or when the cluster is rebuilt. Any future
 replacement needs its own proposal that defines route, redirect, TLS renewal and
 rollback evidence. The existing production constraints remain unchanged.

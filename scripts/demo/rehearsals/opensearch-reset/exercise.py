@@ -2,13 +2,19 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rehearse the OpenSearch trace reset on disposable Kubernetes.
+"""Rehearse the secured OpenSearch and its trace reset on disposable Kubernetes.
 
-Installs the pinned OpenSearch chart under the names the hosted demo uses, binds
-a rehearsal user to the committed deployer roles, and runs the reset as that
-user: the access check, a listing, the refusals and the deletion. A stand-in
-Deployment takes the Jaeger restart. No Jaeger runs here, so the reset's last
-step, the fresh trace through Jaeger, is expected to fail; production proves it.
+Creates the credentials with opensearch_security.py bootstrap, then installs the
+pinned OpenSearch and Dashboards charts with the hosted demo's values and names,
+so the security plugin starts from the committed policy. It checks what each
+account may do on the REST port, that a visitor of Dashboards without a login can
+read the workspace and the spans and can write nothing, and that the reviewed
+policy can be applied again through the REST API.
+
+It then binds a rehearsal user to the committed deployer roles and runs the reset
+as that user: the access check, a listing, the refusals and the deletion. A
+stand-in Deployment takes the Jaeger restart. No Jaeger runs here, so the reset's
+last step, the fresh trace through Jaeger, is expected to fail; production proves it.
 """
 
 import argparse
@@ -27,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import chart_archives
 import deployer_access
 import opensearch_reset as reset
+import opensearch_security as security
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = ROOT / "scripts/demo"
@@ -34,9 +41,88 @@ USER = "ocid1.user.oc1..aaaarehearsalmanual"
 TRACES = ["jaeger-main-jaeger-dependencies-2026-01-01", "jaeger-main-jaeger-sampling-2026-01-01",
           "jaeger-main-jaeger-service-2026-01-01", "jaeger-main-jaeger-span-2026-01-01",
           "jaeger-main-jaeger-span-2026-01-02"]
-OTHERS = [".kibana_1", "jaeger-archive-jaeger-span-2026-01-01", "jaeger-main-jaeger-span-2026-01-01-000001",
+OTHERS = [".rehearsal-kept", "jaeger-archive-jaeger-span-2026-01-01", "jaeger-main-jaeger-span-2026-01-01-000001",
           "jaeger-main-jaeger-spans-2026-01-01", "unrelated-2026-01-01"]
 TEMPLATE = "jaeger-main-jaeger-span"
+
+
+def dashboards(helm, kubectl, temp):
+    """Dashboards with the hosted demo's values: a visitor without a login reads and cannot write."""
+    version = chart_archives.pin(ROOT, "OPENSEARCH_DASHBOARDS_CHART_VERSION")
+    archive = subprocess.run([sys.executable, str(SCRIPTS / "chart_archives.py"), "pull", "opensearch-dashboards", version, temp],
+                             text=True, check=True, capture_output=True).stdout.strip()
+    subprocess.run(helm + ["install", "opensearch-dashboards", archive, "--namespace", reset.NAMESPACE,
+                           "-f", str(ROOT / "examples/otel-demo/opensearch-dashboard-values.yaml"),
+                           "--set", "resources.requests.cpu=100m", "--set", "resources.requests.memory=512Mi",
+                           "--set", "resources.limits.memory=1Gi", "--wait", "--timeout", "10m"],
+                   check=True, stdout=subprocess.DEVNULL)
+    pod = subprocess.run(kubectl + ["-n", reset.NAMESPACE, "get", "pods", "-l", "app.kubernetes.io/name=opensearch-dashboards",
+                                    "-o", "jsonpath={.items[0].metadata.name}"], text=True, check=True, capture_output=True).stdout
+    base = "http://localhost:5601"
+    jar = "/tmp/visitor.jar"
+
+    def curl(*args):
+        return subprocess.run(kubectl + ["-n", reset.NAMESPACE, "exec", pod, "-c", "dashboards", "--", "curl", "-s",
+                                         "--max-time", "30", *args], text=True, check=True, capture_output=True).stdout
+
+    def visit(method, path, body=None):
+        """(status, body) of one request in the visitor's anonymous session."""
+        args = ["-b", jar, "-c", jar, "-X", method, "-H", "osd-xsrf: true", "-w", "\n%{http_code}", base + path]
+        if body is not None:
+            args += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+        text, _, status = curl(*args).rpartition("\n")
+        return status, text
+
+    # The readiness probe and the public checks have no session.
+    status = json.loads(curl(base + "/api/status"))
+    assert status["version"]["number"] == version, status["version"]
+    assert curl("-o", "/dev/null", "-w", "%{http_code}", base + "/api/workspaces/observability") == "401"
+    # A browser without a session is signed in as the anonymous user and lands in the workspace.
+    landed = curl("-L", "--max-redirs", "8", "-b", jar, "-c", jar, "-o", "/dev/null", "-w", "%{http_code} %{url_effective}",
+                  base + "/")
+    assert landed.startswith("200 ") and "/w/observability/" in landed, landed
+    account = json.loads(visit("GET", "/api/v1/configuration/account")[1])
+    assert account["data"]["user_name"] == "opendistro_security_anonymous", account
+
+    # The sidecar creates the workspace and the index pattern as its own account.
+    pattern = "/w/observability/api/saved_objects/index-pattern/jaeger-spans"
+    for _ in range(40):
+        if visit("GET", pattern)[0] == "200":
+            break
+        time.sleep(5)
+    else:
+        raise AssertionError("The workspace-bootstrap sidecar did not create the index pattern")
+    before = visit("GET", pattern)[1]
+    assert json.loads(visit("GET", "/api/workspaces/observability")[1])["result"]["name"] == "Observability"
+    found = visit("POST", "/w/observability/internal/search/opensearch",
+                  {"params": {"index": "jaeger-main-jaeger-span-*", "body": {"size": 1}}})
+    assert found[0] == "200" and len(json.loads(found[1])["rawResponse"]["hits"]["hits"]) == 1, found
+    ppl = visit("POST", "/w/observability/api/enhancements/search/ppl", {"query": {
+        "query": "source = jaeger-main-jaeger-span-* | head 1", "language": "PPL", "format": "jdbc",
+        "dataset": {"id": "jaeger-spans", "title": "jaeger-main-jaeger-span-*", "type": "INDEX_PATTERN"}}})
+    assert ppl[0] == "200", ppl
+
+    # Every write of the visitor is refused by OpenSearch, whichever Dashboards route carries it.
+    probe = {"attributes": {"title": "visitor-*"}}
+    renamed = {"attributes": {"name": "Visitor", "features": ["use-case-observability"]}, "settings": {}}
+    forbidden = [("POST", "/api/saved_objects/index-pattern/visitor-probe", probe),
+                 ("POST", "/w/observability/api/saved_objects/index-pattern/visitor-probe", probe),
+                 ("POST", pattern + "?overwrite=true", probe), ("PUT", pattern, probe), ("DELETE", pattern, None),
+                 ("POST", "/api/saved_objects/_bulk_create", [dict(probe, type="index-pattern", id="visitor-bulk")]),
+                 ("POST", "/api/opensearch-dashboards/settings", {"changes": {"dateFormat": "YYYY"}}),
+                 ("POST", "/api/shorten_url", {"url": "/app/home"})]
+    for method, path, body in forbidden:
+        answer = visit(method, path, body)
+        assert answer[0] == "403" and "no permissions" in answer[1], (method, path, answer)
+    # The workspace routes answer 200 and report the refusal in the body.
+    for method, path in (("POST", "/api/workspaces"), ("PUT", "/api/workspaces/observability"),
+                         ("DELETE", "/api/workspaces/observability")):
+        answer = visit(method, path, None if method == "DELETE" else renamed)
+        assert answer[0] == "200" and json.loads(answer[1])["success"] is False and "no permissions" in answer[1], (
+            method, path, answer)
+    assert visit("POST", "/api/console/proxy?path=_cat/indices&method=GET")[0] == "404"
+    assert visit("GET", pattern)[1] == before
+    assert json.loads(visit("GET", "/api/workspaces/observability")[1])["result"]["name"] == "Observability"
 
 
 def exercise(cfg, context):
@@ -56,17 +142,43 @@ def exercise(cfg, context):
     for namespace in ("opensearch", "jaeger", "otel-demo"):
         kube(["create", "namespace", namespace])
 
-    def engine(method, path, body=None):
+    def admin_run(_context, args, body=None):
+        return subprocess.run(kubectl + args, input=body, text=True, check=True, capture_output=True).stdout
+
+    def engine(method, path):
+        """A read as the demo-operator, with the credentials file the operator scripts use."""
         command = kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--",
-                             "curl", "-fsS", "--max-time", "60", "-X", method, reset.API + path]
-        if body is not None:
-            command += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+                             "curl", "-fsS", "--max-time", "60", "-K", reset.CREDENTIALS, "-X", method, reset.API + path]
         return json.loads(subprocess.run(command, text=True, check=True, capture_output=True).stdout)
+
+    passwords = {}
+
+    def send(user, method, path, body=None):
+        """The HTTP status of one request as a named account, or without credentials for None."""
+        target = kubectl + ["-n", reset.NAMESPACE, "exec", "-i", reset.POD, "-c", reset.CONTAINER, "--", "curl"]
+        if user is None:
+            command = target + ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "60", "-X", method,
+                                reset.API + path]
+            if body is not None:
+                command += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+            return subprocess.run(command, text=True, check=True, capture_output=True).stdout.strip()
+        if user not in passwords:
+            account = next(a for a in security.ACCOUNTS if a.user == user)
+            passwords[user] = security.stored_password(admin_run, context, account)
+        # The request, password and body travel on standard input, as opensearch_security.py apply sends them.
+        config = security.curl_config(user, passwords[user], method, path, body)
+        return subprocess.run(target + ["-K", "-"], input=config, text=True, check=True, capture_output=True).stdout.strip()
 
     def indices():
         return sorted(row["index"] for row in engine("GET", "_cat/indices?format=json&h=index&expand_wildcards=all"))
 
     with tempfile.TemporaryDirectory() as temp:
+        # The credentials an administrator creates before the first secured start. A second run keeps them.
+        first = security.bootstrap(context, run=admin_run)
+        assert set(first.values()) == {"created"}, first
+        assert set(security.bootstrap(context, run=admin_run).values()) == {"kept"}
+        assert set(security.states(admin_run, context).values()) == {"present"}
+
         # The chart, values and object names of the hosted demo. Only size, storage class and memory differ.
         version = chart_archives.pin(ROOT, "OPENSEARCH_CHART_VERSION")
         archive = subprocess.run([sys.executable, str(SCRIPTS / "chart_archives.py"), "pull", "opensearch", version, temp],
@@ -89,11 +201,52 @@ def exercise(cfg, context):
         else:
             raise AssertionError("OpenSearch did not answer")
 
-        # What Jaeger would have created, and what it and other components must keep.
-        engine("PUT", "_index_template/" + TEMPLATE, {"index_patterns": [TEMPLATE + "-*"], "template": {
-            "settings": {"number_of_shards": 1, "number_of_replicas": 0}}})
+        # What Jaeger would have created, and what it and other components must keep. Jaeger's own
+        # account creates its template and indices; the rest needs the administrator's.
+        small = {"settings": {"number_of_shards": 1, "number_of_replicas": 0}}
+        assert send("jaeger", "PUT", "_index_template/" + TEMPLATE,
+                    {"index_patterns": [TEMPLATE + "-*"], "template": small}) == "200"
         for name in TRACES + OTHERS:
-            engine("PUT", name, {"settings": {"number_of_shards": 1, "number_of_replicas": 0}})
+            owner = "jaeger" if name.startswith(("jaeger-main-jaeger-", "jaeger-archive-jaeger-")) else "security-admin"
+            assert send(owner, "PUT", name, small) == "200", name
+        span = {"traceID": "1", "operationName": "rehearsal", "startTimeMillis": 1767225600000}
+        assert send("jaeger", "POST", TRACES[3] + "/_doc?refresh=true", span) == "201"
+
+        # What each account may do on the REST port. A request without credentials is the anonymous
+        # user every visitor of the public Dashboards is: it reads the trace indices and writes nothing.
+        search = TEMPLATE + "-*/_search"
+        everything = {"query": {"match_all": {}}}
+        template = {"index_patterns": ["anonymous-*"], "template": small}
+        refused = [(None, "GET", "", None), (None, "GET", "_cat/indices", None), (None, "PUT", "anonymous-index", None),
+                   (None, "PUT", TRACES[3] + "/_doc/2", span), (None, "DELETE", TRACES[3], None),
+                   (None, "DELETE", ".rehearsal-kept", None), (None, "POST", TRACES[3] + "/_delete_by_query", everything),
+                   (None, "PUT", "_index_template/anonymous", template),
+                   (None, "GET", "_plugins/_security/api/internalusers", None),
+                   ("jaeger", "PUT", "unrelated-2026-01-01/_doc/1", span), ("jaeger", "DELETE", "unrelated-2026-01-01", None),
+                   ("jaeger", "GET", "_plugins/_security/api/internalusers", None),
+                   ("demo-operator", "PUT", "operator-index", None), ("demo-operator", "PUT", TRACES[3] + "/_doc/3", span),
+                   ("demo-operator", "DELETE", "jaeger-archive-jaeger-span-2026-01-01", None),
+                   ("demo-operator", "DELETE", "unrelated-2026-01-01", None),
+                   ("workspace-bootstrap", "DELETE", TRACES[3], None),
+                   ("workspace-bootstrap", "PUT", TRACES[3] + "/_doc/4", span)]
+        for user, method, path, body in refused:
+            assert send(user, method, path, body) == "403", (user, method, path)
+        assert send(None, "POST", search, {"size": 1}) == "200"
+        assert send("jaeger", "POST", search, {"size": 1}) == "200"
+        assert send("workspace-bootstrap", "POST", search, {"size": 1}) == "200"
+        assert send("jaeger", "GET", "") == "200"
+        wrong = subprocess.run(kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--", "curl", "-s",
+                                          "-o", "/dev/null", "-w", "%{http_code}", "-u", "jaeger:not-the-password",
+                                          reset.API], text=True, check=True, capture_output=True).stdout
+        assert wrong == "401", wrong
+
+        # The reviewed policy applies again through the REST API, as an administrator applies a later edit.
+        applied = security.apply(context, run=admin_run)
+        assert {name for collection, name, _ in applied if collection == "roles"} == {
+            "demo_public_read", "jaeger_storage", "workspace_bootstrap", "demo_operator"}, applied
+        assert send(None, "PUT", "anonymous-index") == "403" and send(None, "POST", search, {"size": 1}) == "200"
+
+        dashboards(helm, kubectl, temp)
         # The engine keeps indices of its own, and may add more while this runs.
         seeded = set(indices())
         assert set(TRACES + OTHERS) <= seeded, seeded
@@ -164,7 +317,7 @@ def exercise(cfg, context):
 
         # The surviving template shapes the next index that ingestion creates.
         renewed = TEMPLATE + "-2026-01-03"
-        engine("POST", renewed + "/_doc?refresh=true", {"traceID": "1"})
+        assert send("jaeger", "POST", renewed + "/_doc?refresh=true", {"traceID": "1"}) == "201"
         settings = engine("GET", renewed + "/_settings")[renewed]["settings"]["index"]
         assert settings["number_of_replicas"] == "0", settings
 

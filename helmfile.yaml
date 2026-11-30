@@ -49,7 +49,7 @@ releases:
       - name: userconfig
         file: examples/oci/config.yaml
       - name: uiconfig
-        file: examples/oci/ui-config.json
+        file: examples/shared/ui-config.json
 
   - name: opensearch
     namespace: opensearch
@@ -95,7 +95,7 @@ releases:
       - name: userconfig
         file: examples/otel-demo/jaeger-config.yaml
       - name: uiconfig
-        file: examples/oci/ui-config.json
+        file: examples/shared/ui-config.json
 
   - name: otel-demo
     namespace: otel-demo

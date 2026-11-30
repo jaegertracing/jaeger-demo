@@ -212,7 +212,7 @@ testJaegerUpgradeIncludesSharedUIConfig() {
   assertEquals "Jaeger upgrade should succeed" 0 "$rc"
   assertContains "$output" "helm upgrade --install --wait --atomic jaeger"
   assertContains "$output" "--namespace jaeger --create-namespace"
-  assertContains "$output" "--set-file uiconfig=$(dirname "$SCRIPT")/../oci/ui-config.json"
+  assertContains "$output" "--set-file uiconfig=$(dirname "$SCRIPT")/../shared/ui-config.json"
   assertContains "$output" "--set-file userconfig=$(dirname "$SCRIPT")/jaeger-config.yaml"
 }
 
@@ -223,7 +223,7 @@ testJaegerCleanInstallIncludesSharedUIConfig() {
   assertEquals "Jaeger install should succeed" 0 "$rc"
   assertContains "$output" "helm install --wait jaeger"
   assertContains "$output" "--namespace jaeger --create-namespace"
-  assertContains "$output" "--set-file uiconfig=$(dirname "$SCRIPT")/../oci/ui-config.json"
+  assertContains "$output" "--set-file uiconfig=$(dirname "$SCRIPT")/../shared/ui-config.json"
 }
 
 testHandoverHelmCommandCannotInstallOrCreateNamespace() {

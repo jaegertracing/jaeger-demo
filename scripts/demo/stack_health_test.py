@@ -40,7 +40,7 @@ def public_stack(stack, spans, metrics, functional=DISPATCHED):
     """A read() for one stack: spans are the service's (time, kind) pairs, metrics answers the SPM
     queries, and functional is the body of the stack's functional request or the error it raises."""
     base, service = stack_health.STACKS[stack]
-    tracking = json.loads((stack_health.ROOT / "examples/oci/ui-config.json").read_text())
+    tracking = json.loads((stack_health.ROOT / "examples/shared/ui-config.json").read_text())
     ui = ("Jaeger UI; const JAEGER_CONFIG = " + json.dumps(tracking) + ";").encode()
 
     def read(url):
@@ -147,7 +147,7 @@ class StackHealthTests(unittest.TestCase):
     def test_each_stack_exercises_its_own_public_endpoints(self):
         now = datetime.now(timezone.utc)
         for stack, (base, service) in stack_health.STACKS.items():
-            tracking = (stack_health.ROOT / "examples/oci/ui-config.json").read_text()
+            tracking = (stack_health.ROOT / "examples/shared/ui-config.json").read_text()
             ui = ("Jaeger UI; const JAEGER_CONFIG = " + json.dumps(json.loads(tracking)) + ";").encode()
             seen = []
             def read(url):

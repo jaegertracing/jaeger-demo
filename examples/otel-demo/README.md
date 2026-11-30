@@ -153,7 +153,7 @@ You can adjust these files and re-run `./deploy-all.sh upgrade` to apply changes
 
 ### UI analytics
 
-Both public Jaeger demos use the shared [UI configuration](../oci/ui-config.json)
+Both public Jaeger demos use the shared [UI configuration](../shared/ui-config.json)
 with GA4 measurement ID `G-S88L6V684T` and JavaScript error tracking enabled.
 `deploy-all.sh` passes this file to Helm as `uiconfig`; Jaeger Query reads it
 from `/etc/jaeger/ui-config/ui-config.json`.

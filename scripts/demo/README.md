@@ -184,7 +184,7 @@ gh variable set DEMO_SMOKE_ENABLED --body true --repo jaegertracing/jaeger-demo
 Known limits:
 
 - The tracking check compares the live Jaeger UI with
-  `examples/oci/ui-config.json` on `main`. After a change to its `tracking`
+  `examples/shared/ui-config.json` on `main`. After a change to its `tracking`
   block merges and until it is deployed, every run fails. Set
   `DEMO_SMOKE_ENABLED` to `false` when merging such a change and restore it
   after deployment.

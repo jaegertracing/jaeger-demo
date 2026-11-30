@@ -161,7 +161,7 @@ def check(stack, read=fetch, *, tracking=None, since=None):
         raise ValueError("since must be a past time with a UTC offset")
     ui = read(base + ("/" if stack == "oci" else "/search")).decode()
     if tracking is None:
-        tracking = json.loads((ROOT / "examples/oci/ui-config.json").read_text())["tracking"]
+        tracking = json.loads((ROOT / "examples/shared/ui-config.json").read_text())["tracking"]
     match = re.search(r"const JAEGER_CONFIG = (.*?);", ui)
     if "Jaeger UI" not in ui or not match or json.loads(match[1]).get("tracking") != tracking:
         raise ValueError(f"{stack} Jaeger UI or its tracking configuration differs")

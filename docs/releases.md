@@ -680,7 +680,11 @@ does not interrupt trace ingestion.
 
 - **Where the password lives.** Only in the Secret
   `jaeger/jaeger-opensearch-credentials`, key `password`. It is in no file of this
-  repository, no Helm release and no rendered manifest. The Jaeger chart reads it
+  repository, no Helm release and no rendered manifest. Jaeger and the cleaner
+  send it over plain HTTP to the OpenSearch REST port, which has no public
+  route. That is a recorded exception to the execution contract
+  ([docs/MIGRATION.md](MIGRATION.md#execution-contract)) until
+  [#219](https://github.com/jaegertracing/jaeger-demo/issues/219) adds TLS. The Jaeger chart reads it
   into the `ES_PASSWORD` variable of the Jaeger and cleaner containers
   (`storage.elasticsearch` in `examples/otel-demo/jaeger-values.yaml`), and
   `examples/otel-demo/jaeger-config.yaml` expands `${env:ES_PASSWORD}`.

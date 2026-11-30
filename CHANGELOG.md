@@ -110,7 +110,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   a script upgrade refuses before its first change while it is absent. A clean
   script install creates it again. OpenSearch still runs without
   authentication and ignores the credentials; this prepares the read-only public
-  Dashboards. The Jaeger configuration gate accepts that one Secret reference
+  Dashboards. The password crosses the cluster network over plain HTTP, which
+  `docs/MIGRATION.md` records as an exception to its execution contract until
+  [#219](https://github.com/jaegertracing/jaeger-demo/issues/219). The Jaeger
+  configuration gate accepts that one Secret reference
   ([#216](https://github.com/jaegertracing/jaeger-demo/pull/216),
   refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 

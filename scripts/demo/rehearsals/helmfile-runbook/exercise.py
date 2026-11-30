@@ -283,6 +283,10 @@ def exercise(cfg, context):
     for ns in ("default", "jaeger"):
         admin("-n", ns, "rollout", "restart", "deployment/trace-generator")
         admin("-n", ns, "rollout", "status", "deployment/trace-generator", "--timeout=5m")
+    # A restarted generator's old Pod is removed about 30 seconds after the rollout reports done,
+    # which changes the Deployment's resourceVersion. An ownership plan made before that and
+    # applied after it is stale and is refused (#166 for de-adoption), so wait before any plan.
+    settle_generators(generator)
 
     def supplemental():
         """Labels and annotations of the allowlisted objects, read by the administrator."""

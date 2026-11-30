@@ -312,6 +312,8 @@ class CompatibilityTests(unittest.TestCase):
             "a ConfigMap reference": ("otel", {"name": "ES_PASSWORD", "valueFrom": {"configMapKeyRef": good}}),
             "a field reference": ("otel", {"name": "ES_PASSWORD", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}),
             "a value beside the reference": ("otel", dict(password_reference(), value="literal")),
+            "a literal password": ("otel", {"name": "ES_PASSWORD", "value": "literal"}),
+            "an empty literal": ("otel", {"name": "ES_PASSWORD", "value": ""}),
             "the stack without OpenSearch": ("oci", password_reference()),
         }
         with patch.object(p, "config_commit", return_value=self.dat["configCommit"]), patch.object(p, "run") as runtime:

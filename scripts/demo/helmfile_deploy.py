@@ -540,18 +540,18 @@ def companion_preflight(run, namespace):
 # Secrets an administrator creates outside Git and a release only references
 # (docs/releases.md#opensearch-credentials). A Pod that names a missing one cannot start.
 REQUIRED_SECRETS = {"jaeger/jaeger": (("jaeger-opensearch-credentials", ("password",)),)}
-KEY_NAMES = 'go-template={{range $key, $value := .data}}{{$key}}{{"\\n"}}{{end}}'
+KEY_NAMES = 'go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}'
 
 
 def required_secrets(run, rows):
-    """Refuse while a referenced Secret or one of its keys is absent. Prints key names, never a value."""
+    """Refuse while a referenced Secret, a key of it or the key's value is absent. Prints key names, never a value."""
     for row in rows:
         namespace = row["id"].split("/")[0]
         for name, keys in REQUIRED_SECRETS.get(row["id"], ()):
             found = run(["kubectl", "-n", namespace, "get", "secret", name, "--ignore-not-found", "-o", KEY_NAMES],
                         capture=True).stdout.split()
             absent = sorted(set(keys) - set(found))
-            require(not absent, f"Secret {namespace}/{name} is missing or lacks the key {', '.join(absent)}: "
+            require(not absent, f"Secret {namespace}/{name} is missing or has no value for the key {', '.join(absent)}: "
                     "create it before deploying (docs/releases.md#opensearch-credentials)")
 
 

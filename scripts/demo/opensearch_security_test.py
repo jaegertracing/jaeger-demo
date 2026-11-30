@@ -39,7 +39,7 @@ class Cluster:
         if output == "jsonpath={.metadata.name}":
             return name if data is not None else ""
         assert output == security.KEY_NAMES and data is not None, args
-        return "".join(key + "\n" for key in data)
+        return "".join(key + "\n" for key, value in data.items() if value)
 
 
 class BootstrapTests(unittest.TestCase):
@@ -77,10 +77,18 @@ class BootstrapTests(unittest.TestCase):
 
     def test_a_secret_without_its_key_is_refused_and_nothing_is_created(self):
         cluster = Cluster({("jaeger", "jaeger-opensearch-credentials"): {"other": "eA=="}})
-        with self.assertRaisesRegex(security.Refused, "exists without the key password; nothing was created"):
+        with self.assertRaisesRegex(security.Refused, "exists without a value for the key password; nothing was created"):
             security.bootstrap("fixture", run=cluster)
         self.assertEqual([], [call for call in cluster.calls if call[1][:1] == ["create"]])
         self.assertEqual([(JAEGER, "incomplete")], security.status("fixture", run=cluster))
+
+    def test_an_empty_password_is_incomplete_not_present(self):
+        cluster = Cluster({("jaeger", "jaeger-opensearch-credentials"): {"password": ""}})
+        self.assertEqual([(JAEGER, "incomplete")], security.status("fixture", run=cluster))
+        with self.assertRaisesRegex(security.Refused, "without a value for the key password"):
+            security.bootstrap("fixture", run=cluster)
+        self.assertEqual([], [call for call in cluster.calls if call[1][:1] == ["create"]])
+        self.assertEqual(helmfile_deploy.KEY_NAMES, security.KEY_NAMES)
 
     def test_status_reads_key_names_only(self):
         cluster = Cluster()
@@ -91,7 +99,7 @@ class BootstrapTests(unittest.TestCase):
         for _context, args, body in cluster.calls:
             self.assertIsNone(body)
             self.assertIn(args[-1], ("jsonpath={.metadata.name}", security.KEY_NAMES))
-        self.assertNotIn("$value}}", security.KEY_NAMES)
+        self.assertNotIn("{{$value}}", security.KEY_NAMES)
 
     def test_the_command_prints_names_and_never_a_value(self):
         cluster = Cluster()
@@ -116,9 +124,12 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn(passwords[0], printed)
         self.assertNotIn(base64.b64encode(passwords[0].encode()).decode(), printed)
 
-    def test_the_context_is_required(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            security.main(["bootstrap"])
+    def test_a_missing_or_empty_context_stops_before_any_kubectl_call(self):
+        for argv in (["bootstrap"], ["bootstrap", "--context", ""], ["status", "--context", "  "]):
+            with self.subTest(argv), patch.object(security.subprocess, "run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                security.main(argv)
+            run.assert_not_called()
 
     def test_a_kubectl_failure_reports_the_command_without_its_output(self):
         failed = type("Done", (), {"returncode": 1, "stdout": "", "stderr": "data: c2VjcmV0"})()

@@ -220,7 +220,10 @@ def config_inputs(render, stack, sources):
     env = []
     for entry in backend.get("env", []):
         reference = SECRET_ENV.get(stack, {}).get(entry.get("name"))
-        if reference and entry == {"name": entry["name"], "valueFrom": {"secretKeyRef": reference}}:
+        if reference:
+            # A literal here would be a password in the render and on the runtime's command line.
+            require(entry == {"name": entry["name"], "valueFrom": {"secretKeyRef": reference}},
+                    "Unresolved Jaeger environment: " + entry["name"] + " must be the reviewed Secret reference")
             env.extend(["--env", entry["name"] + "=" + SECRET_PLACEHOLDER])
             continue
         require(set(entry) == {"name", "value"} and isinstance(entry["value"], str), "Unresolved Jaeger environment")

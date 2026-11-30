@@ -26,7 +26,7 @@ CREDENTIALS = (
     Credential("jaeger", "jaeger-opensearch-credentials", "password",
                "Jaeger and its index cleaner, as the OpenSearch user jaeger (examples/otel-demo/jaeger-values.yaml)"),
 )
-KEY_NAMES = 'go-template={{range $key, $value := .data}}{{$key}}{{"\\n"}}{{end}}'
+KEY_NAMES = 'go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}'
 CREATED_BY = {"jaegertracing.io/created-by": "opensearch-security-bootstrap"}
 
 
@@ -43,7 +43,7 @@ def kubectl(context, args, body=None):
 
 
 def key_names(run, context, credential):
-    """The key names of a Secret, or None when it does not exist. Asks for no value."""
+    """The names of a Secret's keys that hold a value, or None when it does not exist. Prints no value."""
     found = run(context, ["-n", credential.namespace, "get", "secret", credential.name, "--ignore-not-found",
                           "-o", "jsonpath={.metadata.name}"])
     if not found.strip():
@@ -62,8 +62,8 @@ def bootstrap(context, run=kubectl, new_password=lambda: secrets.token_urlsafe(3
     states = [(credential, key_names(run, context, credential)) for credential in CREDENTIALS]
     for credential, keys in states:
         if keys is not None and credential.key not in keys:
-            raise Refused(f"Secret {credential.namespace}/{credential.name} exists without the key {credential.key}; "
-                          "nothing was created. Inspect it before deleting it")
+            raise Refused(f"Secret {credential.namespace}/{credential.name} exists without a value for the key "
+                          f"{credential.key}; nothing was created. Inspect it before deleting it")
     outcome = []
     for credential, keys in states:
         if keys is None:
@@ -87,6 +87,9 @@ def main(argv=None):
     parser.add_argument("command", choices=("bootstrap", "status"))
     parser.add_argument("--context", required=True, help="the kubeconfig context to act on; never the current one by default")
     args = parser.parse_args(argv)
+    if not args.context.strip():
+        # kubectl would fall back to the current context, which may be another cluster.
+        parser.error("--context must name a kubeconfig context")
     try:
         rows = bootstrap(args.context) if args.command == "bootstrap" else status(args.context)
     except Refused as error:

@@ -368,7 +368,7 @@ class DriverTest(unittest.TestCase):
             else:
                 cluster.secrets[("jaeger", "jaeger-opensearch-credentials")] = keys
             with self.subTest(label), self.assertRaisesRegex(
-                    ValueError, "Secret jaeger/jaeger-opensearch-credentials is missing or lacks the key password"):
+                    ValueError, "Secret jaeger/jaeger-opensearch-credentials is missing or has no value for the key password"):
                 self.reconcile(cluster)
             self.assertEqual([], cluster.writes())
             self.assertEqual("refused", self.record()["outcome"])
@@ -380,7 +380,8 @@ class DriverTest(unittest.TestCase):
         self.assertEqual([["kubectl", "-n", "jaeger", "get", "secret", "jaeger-opensearch-credentials",
                            "--ignore-not-found", "-o", hd.KEY_NAMES]], reads)
         self.assertNotIn("json", hd.KEY_NAMES)
-        self.assertNotIn("$value}}", hd.KEY_NAMES)
+        # The template tests each value for emptiness and prints key names only.
+        self.assertEqual('go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}', hd.KEY_NAMES)
         self.assertEqual({"jaeger/jaeger"}, set(hd.REQUIRED_SECRETS))
 
     def test_a_companion_install_reads_no_referenced_secret(self):

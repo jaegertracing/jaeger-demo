@@ -106,8 +106,9 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - Jaeger and its index cleaner in the OTel demo now present credentials to
   OpenSearch as the user `jaeger`, from the Secret
   `jaeger/jaeger-opensearch-credentials`. A cluster administrator creates it once
-  with `scripts/demo/opensearch_security.py bootstrap`, and a Helmfile apply
-  refuses before its first write while it is absent. OpenSearch still runs without
+  with `scripts/demo/opensearch_security.py bootstrap`, and a Helmfile apply or
+  a script upgrade refuses before its first change while it is absent. A clean
+  script install creates it again. OpenSearch still runs without
   authentication and ignores the credentials; this prepares the read-only public
   Dashboards. The Jaeger configuration gate accepts that one Secret reference
   ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),

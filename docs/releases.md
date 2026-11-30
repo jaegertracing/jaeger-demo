@@ -695,19 +695,27 @@ does not interrupt trace ingestion.
   command line or writes to a file. An existing Secret is kept, so a second run
   changes nothing. `status` in place of `bootstrap` reports `present`, `absent`
   or `incomplete` from the key names alone and exits non-zero unless every Secret
-  is present. No workflow identity runs either command.
+  is present. A key with an empty value counts as missing. Both commands refuse
+  an empty `--context`, so they never fall back to the current one. No workflow
+  identity runs either command.
 - **What a deployment checks.** Before its first write, a Helmfile apply reads the
-  Secret's key names and refuses the run while the Secret or its key is absent,
-  naming it. A Pod that references a missing Secret cannot start.
+  names of the Secret's keys that hold a value and refuses the run while the
+  Secret, its key or the key's value is absent, naming it. A Pod that references
+  a missing Secret cannot start, and Jaeger's Deployment stops the running Pod
+  before it starts the replacement.
 - **The Jaeger configuration gate.** The gate accepts this one reference,
   `ES_PASSWORD` from that Secret and key in the OTel stack, and gives the binary a
-  fixed placeholder, because validation only has to resolve the name. Any other
-  environment value that is not a literal still fails the gate.
+  fixed placeholder, because validation only has to resolve the name. A literal
+  `ES_PASSWORD` in that stack fails the gate, as does any other environment
+  value that is not a literal.
 - **Replacing the password.** While the plugin is disabled the value is unused:
   delete the Secret, run `bootstrap` again and restart `deployment/jaeger` in the
   `jaeger` namespace so the Pod reads the new value.
-- **The script path.** `examples/otel-demo/deploy-all.sh` neither creates nor
-  checks the Secret
+- **The script path.** An upgrade with `examples/otel-demo/deploy-all.sh` that
+  includes Jaeger reads the Secret's key names before its first change and stops
+  while the Secret or its password is absent. `clean`, which only an
+  administrator runs, deletes the `jaeger` namespace with the Secret, so it
+  creates the namespace and runs `bootstrap` again before it installs anything
   ([OpenSearch credentials](../examples/otel-demo/README.md#opensearch-credentials)).
 
 ## Helmfile engine

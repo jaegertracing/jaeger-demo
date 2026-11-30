@@ -85,7 +85,13 @@ It is access the role already grants: no rule changes.
 | `helm diff upgrade --allow-unreleased=false --suppress-secrets` | `helmfile apply`, helm-diff 3.15.15 | both | list, get | Reads the stored manifest and hooks; its render runs the charts' `lookup` of a Secret |
 | `helmfile apply` or `sync` with `--install=false --reset-values` (Helm's default `--server-side=auto`; a companion release adds `--server-side=true --force-conflicts`) | the `reconcile` callback of `release_phases.run` | both | list, get, create, update, delete | Writes the new revision, marks the previous one superseded, reads a revision by name to roll back on failure, and deletes revisions beyond `historyMax` (10) |
 | `helm install demo-resources` with `--server-side=true --wait=legacy --create-namespace=false` | `release_phases.install_args` | manual | list, create, update | Checks that the name is unused, writes revision 1 and records its status |
-| `kubectl get secret <name> -n <namespace> -o go-template=<key names>` | `helmfile_deploy.required_secrets` | both | get | Reads, by name, a Secret an administrator created outside the releases ([OpenSearch credentials](releases.md#opensearch-credentials)) and prints its key names only, to refuse before the first write while it is absent |
+
+Before its first write, an apply also reads one Secret by name:
+`kubectl get secret jaeger-opensearch-credentials -n jaeger` with a template that
+prints the names of its keys that hold a value, and nothing else
+(`helmfile_deploy.required_secrets`, [OpenSearch credentials](releases.md#opensearch-credentials)).
+The module lists it as a named `get` for both identities
+(`NAMED_SECRET_READS`), and the rule above already allows it.
 
 What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.15:
 

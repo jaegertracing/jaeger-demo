@@ -58,8 +58,8 @@ Environment variables:
 ROLLOUT_TIMEOUT=900 ./deploy-all.sh upgrade
 ```
 
-Jaeger needs the `jaeger-opensearch-credentials` Secret before its Pod can start;
-see [OpenSearch credentials](#opensearch-credentials).
+An upgrade that includes Jaeger needs the `jaeger-opensearch-credentials` Secret
+first; see [OpenSearch credentials](#opensearch-credentials).
 
 ## What gets deployed
 - Namespace `opensearch`:
@@ -273,16 +273,20 @@ cleaner Pods reference the Secret and cannot start without it.
 
 On the hosted demo a cluster administrator creates it once
 ([OpenSearch credentials](../../docs/releases.md#opensearch-credentials)). On your
-own cluster, create it before Jaeger is deployed, or while `deploy-all.sh` waits
-for the Jaeger rollout; the Pod starts as soon as the Secret exists:
+own cluster:
 
-```bash path=null start=null
-kubectl create namespace jaeger --dry-run=client -o yaml | kubectl apply -f -
-python3 ../../scripts/demo/opensearch_security.py bootstrap --context "$(kubectl config current-context)"
-```
+- **Upgrade.** `./deploy-all.sh upgrade` with a scope that includes Jaeger reads
+  the Secret before its first change and stops while it is missing. Create it
+  first:
 
-`./deploy-all.sh clean` deletes the `jaeger` namespace and the Secret with it, so
-run both commands again during or after a clean install.
+  ```bash path=null start=null
+  kubectl create namespace jaeger --dry-run=client -o yaml | kubectl apply -f -
+  python3 ../../scripts/demo/opensearch_security.py bootstrap --context "$(kubectl config current-context)"
+  ```
+
+- **Clean install.** `./deploy-all.sh clean` deletes the `jaeger` namespace and
+  the Secret with it, then creates the namespace and the Secret again before it
+  installs anything. It needs no separate step.
 
 ### OpenSearch disk alerts
 

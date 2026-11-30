@@ -29,7 +29,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   no-op apply, the 24-hour observation and the documentation and release-process
   rehearsal, gives the commands that check them from GitHub and the public
   endpoints, and leaves the sign-off to the maintainer
-  (refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+  ([#205](https://github.com/jaegertracing/jaeger-demo/pull/205),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 
 ### Changed
 
@@ -58,7 +59,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   describe Helmfile adoption as a future step, and `docs/cutover.md` says which
   of its parts is the finished script handover and which are the operating
   procedures
-  (refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+  ([#205](https://github.com/jaegertracing/jaeger-demo/pull/205),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 - `docs/MIGRATION.md` records the Alertmanager Slack Secret for the OpenSearch
   disk alerts and a delivery test to `#jaeger-operations` on the 93.9.0 chart
   ([#195](https://github.com/jaegertracing/jaeger-demo/pull/195),

@@ -26,7 +26,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 - GitHub now deletes a merged PR's head branch in this repository, and
   CONTRIBUTING says so. Branches on forks and local branches are not deleted
-  (fixes [#196](https://github.com/jaegertracing/jaeger-demo/issues/196)).
+  ([#197](https://github.com/jaegertracing/jaeger-demo/pull/197),
+  fixes [#196](https://github.com/jaegertracing/jaeger-demo/issues/196)).
 
 ## 2026-11-29
 

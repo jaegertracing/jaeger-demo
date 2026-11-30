@@ -1068,8 +1068,9 @@ is the most recent apply whose record has `outcome: succeeded`: both stacks pass
 their checks, and the record names the configuration commit, each image's
 reference, source commit and digest, the chart archives, the tool versions and
 every release's revision. The fingerprints in
-`default/jaeger-demo-deployment-revisions` are patched only after a stack passes,
-but they hold no image digest and are not that state. A run that failed or was
+`default/jaeger-demo-deployment-revisions` are the last ones the removed
+reconciler wrote; no engine updates them, they hold no image digest, and they
+are not that state ([the engine switch](#the-engine-switch)). A run that failed or was
 refused never becomes last-known-good, whatever it changed.
 
 The newest run of the workflow is not always that apply. It can be a companion

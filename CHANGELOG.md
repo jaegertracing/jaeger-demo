@@ -24,6 +24,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The Helmfile engine and local checks use Helmfile 1.8.5 instead of 1.8.4,
+  with the four archive checksums refreshed from the publisher's checksum file.
+  The release bumps dependencies, embeds Helm 4.3.2 (the version already
+  pinned) and stringifies non-string map keys in values files
+  ([#200](https://github.com/jaegertracing/jaeger-demo/pull/200)).
 - `docs/MIGRATION.md` records the maintainer's decision to close the runbook
   issue without a production walk-through of the recovery, rollback,
   StatefulSet repair and de-adoption steps, which have run only in the kind

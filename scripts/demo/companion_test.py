@@ -51,8 +51,9 @@ class CompanionTest(unittest.TestCase):
                 self.assertFalse(wanted)
 
     def test_every_supplemental_image_names_its_registry(self):
-        # The OKE 1.37 node's container runtime refuses a short image name such as python:3.15.1
-        # (short-name mode is enforcing, #85), so a Pod that has to pull one never starts (#224).
+        # The OKE 1.37 node's container runtime enforces short-name mode and refused the short
+        # name postgres:18.4 (#85). A full name does not depend on how a node resolves a short
+        # one (#224).
         images = []
         for ns, values in source_values()["companions"].items():
             for obj in values["objects"]:

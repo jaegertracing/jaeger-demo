@@ -28,7 +28,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   issue without a production walk-through of the recovery, rollback,
   StatefulSet repair and de-adoption steps, which have run only in the kind
   rehearsal
-  ([#197](https://github.com/jaegertracing/jaeger-demo/pull/197),
+  ([#198](https://github.com/jaegertracing/jaeger-demo/pull/198),
   fixes [#74](https://github.com/jaegertracing/jaeger-demo/issues/74)).
 
 ## 2026-11-29

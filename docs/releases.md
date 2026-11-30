@@ -976,10 +976,16 @@ deployer kubeconfig the runbook writes
 
 - **A release fails with `Apply failed with N conflict: conflict with "<manager>"`**:
   the release is stored with server-side apply, and another field manager owns a
-  field that the upgrade changes. Nothing was applied to that object, and the
-  release is left `failed`. A companion upgrade forces such a conflict, so this
-  now names an application release: find what set the field before changing
-  anything. The first changed field of an adopted companion object failed this
+  field that the upgrade changes. The object with the conflict is not changed;
+  objects that Helm applied before it in the same upgrade can be. What the
+  release is left as depends on the release. `default/jaeger` and `jaeger/jaeger`
+  set `atomic: true`, so Helm rolls the failed upgrade back, and after a
+  successful rollback the latest revision is `deployed`, a copy of the previous
+  one, with the failed revision below it. Every other release is left `failed`.
+  Read `helm history <release> -n <namespace>` before choosing a recovery step
+  ([recover a failed release](cutover.md#recover-a-failed-release)). A companion
+  upgrade forces such a conflict, so this now names an application release: find
+  what set the field before changing anything. The first changed field of an adopted companion object failed this
   way until [#222](https://github.com/jaegertracing/jaeger-demo/issues/222), with `kubectl-client-side-apply` as the manager. Helm owns what
   it sets on those objects, but a field a companion manifest later stops setting
   stays on the object while `kubectl-client-side-apply` still owns it.

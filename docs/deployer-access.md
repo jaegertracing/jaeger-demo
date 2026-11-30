@@ -532,9 +532,18 @@ access check afterwards does not show that nothing was added to the cluster.
    first authenticated call to the cluster.
 2. Stop the routine writers for both identities: set `DEMO_SCHEDULE_ENABLED` to
    `false` and dispatch nothing.
-3. Review what the identity could reach against the Helm history of the ten
-   releases, the workflow runs since the exposure, and the bindings, workloads
-   and Secrets of the four release namespaces. Escalate as
+3. Have an administrator review the whole cluster, not only the four release
+   namespaces, because what a holder can reach is cluster-wide: ClusterRoles
+   and ClusterRoleBindings, the admission webhook configurations, Roles and
+   RoleBindings, workloads and service accounts in every namespace (the
+   `default` DaemonSets run as root on every node), Secrets and Helm release
+   records, and the Services and Ingresses with their certificates. Compare
+   them with the Helm history of the ten releases, the workflow runs since the
+   exposure and the render at `main`
+   ([live drift report](helmfile-applications.md#live-drift-report)); the drift
+   report covers only rendered objects, so an added object needs the wider
+   listing. Remove any access or object that no reviewed change explains before
+   recovery continues. Escalate as
    [incidents and escalation](cutover.md#incidents-and-escalation) says.
 4. Replace the key with steps 2 and 3 of the rotation, as part of the approved
    recovery.

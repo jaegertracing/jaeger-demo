@@ -57,7 +57,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   record. A script or `requirements.txt` change now needs the annotation
   updated, which a test enforces. The first apply after this change rolls each
   generator once
-  (fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
+  ([#214](https://github.com/jaegertracing/jaeger-demo/pull/214),
+  fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
 
 - `docs/MIGRATION.md` records the apply that deployed the companion conflict fix
   and moved `default/demo-resources` from `failed` to `deployed`, with the

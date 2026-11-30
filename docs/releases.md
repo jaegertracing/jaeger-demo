@@ -1041,15 +1041,13 @@ cluster credentials. Record each result, dated and sanitized, in the
    evidence; a run still in progress shows an empty conclusion. A manual
    deployment, reset or volume expansion in the window is named with its reason.
    A failure that needs a production change to fix restarts the window after the
-   fix. At the start and at the end of the window, check both stacks and the
-   endpoints the stack check does not judge:
+   fix. At the start and at the end of the window, check both stacks and how long
+   each public certificate remains valid:
 
    ```bash
    bash -euo pipefail <<'EOF'
    python3 scripts/demo/stack_health.py --stack oci
    python3 scripts/demo/stack_health.py --stack otel
-   curl -fsS --max-time 20 https://demo.jaegertracing.io/grafana/api/health | jq -e '.database == "ok"'
-   curl -fsS --max-time 20 https://opensearch.demo.jaegertracing.io/api/status | jq -e '.status.overall.state == "green"'
    for host in demo.jaegertracing.io jaeger.demo.jaegertracing.io hotrod.demo.jaegertracing.io \
        opensearch.demo.jaegertracing.io shop.demo.jaegertracing.io; do
      # Some openssl builds exit non-zero when s_client's input closes; x509 fails on an empty answer.
@@ -1060,10 +1058,12 @@ cluster credentials. Record each result, dated and sanitized, in the
    EOF
    ```
 
-   `stack_health.py` covers the public routes and pages, one completed HotROD
-   dispatch per stack, a fresh server span and a finite span-metrics bucket
-   ([public health checks](helmfile-applications.md#public-health-checks)). The three other commands cover
-   Grafana, the analytics dashboards and TLS.
+   `stack_health.py` covers the public routes and pages over verified TLS, the
+   Jaeger UI and its analytics ID, Grafana database health, Dashboards status,
+   one completed HotROD dispatch per stack, a fresh server span and a finite
+   span-metrics bucket
+   ([public health checks](helmfile-applications.md#public-health-checks)). The
+   loop adds the remaining lifetime of the five public certificates.
 5. **Documentation and release-process rehearsal.** Each operator procedure is
    backed in one of three ways, and the evidence names which:
 

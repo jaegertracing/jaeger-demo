@@ -833,8 +833,14 @@ for `jaeger`, `kibanaserver`, `workspace-bootstrap`, `demo-operator` or
 security REST API as `security-admin`, then replaces the account's Secret and
 the account's hash in `opensearch-internal-users`, so that a later first start
 of the plugin would load the same password. If a Secret cannot be replaced
-after the cluster accepted the hash, it puts the previous hash back and says
-whether that worked. It prints what to restart: the Jaeger Deployment for
+after the cluster accepted the hash, it puts the previous password back in the
+running cluster and in the account's Secret, and says so. If that cannot be
+done either, it names what still holds the new password, and the account's
+readers fail until an administrator repairs it. One rotation runs at a time:
+the command creates the ConfigMap `opensearch/opensearch-security-rotation`
+first and deletes it last, and refuses without changing anything while it
+exists. An interrupted rotation leaves it; delete it once no rotation is
+running. It prints what to restart: the Jaeger Deployment for
 `jaeger`, the Dashboards Deployment for `kibanaserver`, and nothing for the
 accounts whose readers take the mounted file on every request. Pause the
 schedule for `jaeger` and `kibanaserver`, because the old password stops working

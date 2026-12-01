@@ -38,6 +38,8 @@ class Cluster:
     def __init__(self, secrets=None, api_status="200"):
         self.secrets, self.calls, self.requests, self.api_status = dict(secrets or {}), [], [], api_status
         self.unreplaceable, self.image = set(), ""
+        # How many more replacements a Secret accepts, and the lock ConfigMaps that exist.
+        self.replace_budget, self.locks = {}, set()
 
     def __call__(self, context, args, body=None):
         self.calls.append((context, list(args), body))
@@ -51,9 +53,20 @@ class Cluster:
         if args[:2] == ["replace", "-f"]:
             obj = json.loads(body)
             key = (obj["metadata"]["namespace"], obj["metadata"]["name"])
-            if key not in self.secrets or key in self.unreplaceable:
+            if key not in self.secrets or key in self.unreplaceable or self.replace_budget.get(key, 1) <= 0:
                 raise security.Refused("kubectl replace failed")
+            if key in self.replace_budget:
+                self.replace_budget[key] -= 1
             self.secrets[key] = obj["data"]
+            return ""
+        if "configmap" in args:
+            name = args[args.index("configmap") + 1]
+            if "create" in args:
+                if name in self.locks:
+                    raise security.Refused("kubectl create configmap failed")
+                self.locks.add(name)
+            else:
+                self.locks.discard(name)
             return ""
         if "exec" in args:
             self.requests.append(body)
@@ -376,22 +389,108 @@ class RotateTests(unittest.TestCase):
     def test_a_refused_request_changes_no_secret(self):
         cluster, before, rotate = self.rotated("jaeger", Cluster(api_status="403"))
         secrets_before = dict(cluster.secrets)
-        with self.assertRaisesRegex(security.Refused, r"refused the new password of jaeger \(403\); nothing was changed"):
+        with self.assertRaisesRegex(security.Refused, r"refused the password of jaeger \(403\); nothing was changed"):
             rotate()
         self.assertEqual(secrets_before, cluster.secrets)
+        self.assertEqual(set(), cluster.locks)
 
-    def test_a_secret_that_cannot_follow_puts_the_previous_hash_back(self):
-        for user, secret in (("jaeger", ("jaeger", "jaeger-opensearch-credentials")), ("security-admin", USERS)):
+    def test_a_failed_step_restores_the_cluster_and_the_whole_account_secret(self):
+        dashboards = ("opensearch", "opensearch-dashboards-account")
+        cases = {
+            # The account's Secret cannot be replaced: only the running cluster had changed.
+            "jaeger": ("jaeger", "jaeger-opensearch-credentials"),
+            # The account's Secret was replaced and the internal users file cannot follow.
+            "kibanaserver": USERS, "security-admin": USERS, "demo-operator": USERS,
+        }
+        for user, failing in cases.items():
             cluster, before, rotate = self.rotated(user)
-            cluster.unreplaceable.add(secret)
+            cluster.unreplaceable.add(failing)
+            secrets_before = dict(cluster.secrets)
             old_hash = yaml.safe_load(cluster.value(USERS, "internal_users.yml"))[user]["hash"]
-            with self.subTest(user), self.assertRaisesRegex(security.Refused, "the previous password was restored"):
+            with self.subTest(user), self.assertRaisesRegex(
+                    security.Refused, "the previous password was restored in the running cluster and in its Secret"):
                 rotate()
+            # Every Secret is as it was, the Dashboards cookie key included, so each reader still signs in.
+            self.assertEqual(secrets_before, cluster.secrets)
+            if user == "kibanaserver":
+                self.assertEqual(secrets_before[dashboards]["cookie"], cluster.secrets[dashboards]["cookie"])
             put, restore = cluster.requests
             self.assertIn(old_hash, restore)
             # After its own password changed, the administrator's restoring request uses the new one.
             expected = "n" * 43 if user == "security-admin" else before["security-admin"]
             self.assertIn(f'user = "security-admin:{expected}"', restore)
+            self.assertEqual(set(), cluster.locks)
+
+    def test_an_incomplete_recovery_is_reported_as_one(self):
+        # The account's Secret accepts the new value and then nothing: it cannot be put back.
+        account = ("opensearch", "opensearch-operator-curl")
+        cluster, before, rotate = self.rotated("demo-operator")
+        cluster.unreplaceable.add(USERS)
+        cluster.replace_budget[account] = 1
+        with self.assertRaisesRegex(security.Refused, "NOT restored in Secret opensearch/opensearch-operator-curl, which still "
+                                                      "holds the new one") as raised:
+            rotate()
+        self.assertNotIn("the running cluster", str(raised.exception))
+        self.assertNotIn("n" * 43, str(raised.exception))
+        # The running cluster cannot be put back either.
+        cluster, before, rotate = self.rotated("demo-operator")
+        cluster.unreplaceable.add(USERS)
+        original = cluster.__call__
+
+        def failing_restore(context, args, body=None):
+            if "exec" in args and cluster.requests:
+                cluster.requests.append(body)
+                return "500"
+            return original(context, args, body)
+
+        with self.assertRaisesRegex(security.Refused, "NOT restored in the running cluster, which still holds the new one"):
+            security.rotate("fixture", "demo-operator", run=failing_restore, new_password=iter(["n" * 43, "c" * 43]).__next__,
+                            hasher=lambda values: ["$2y$12$" + "h" * 53])
+        self.assertEqual(set(), cluster.locks)
+
+    def test_rotations_are_serialized_so_neither_hash_is_lost(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        second = []
+
+        def hash_while_another_starts(values):
+            # While jaeger's rotation hashes, an administrator starts demo-operator's.
+            with self.assertRaisesRegex(security.Refused, "ConfigMap opensearch/opensearch-security-rotation exists: "
+                                                          "another rotation is running") as raised:
+                security.rotate("fixture", "demo-operator", run=cluster, hasher=lambda v: ["$2y$12$" + "o" * 53])
+            second.append(str(raised.exception))
+            return ["$2y$12$" + "j" * 53]
+
+        requests_before = len(cluster.requests)
+        security.rotate("fixture", "jaeger", run=cluster, hasher=hash_while_another_starts)
+        self.assertEqual(1, len(second))
+        self.assertIn("Nothing was changed", second[0])
+        # The refused one sent nothing and replaced nothing, and did not take the first one's lock away.
+        self.assertEqual(requests_before + 1, len(cluster.requests))
+        self.assertEqual(set(), cluster.locks)
+        # Run after the first, it reads the file the first one wrote: both new hashes are kept.
+        security.rotate("fixture", "demo-operator", run=cluster, hasher=lambda v: ["$2y$12$" + "o" * 53])
+        users = yaml.safe_load(cluster.value(USERS, "internal_users.yml"))
+        self.assertEqual(("$2y$12$" + "j" * 53, "$2y$12$" + "o" * 53), (users["jaeger"]["hash"], users["demo-operator"]["hash"]))
+
+    def test_the_lock_is_taken_before_anything_is_read_and_released_last(self):
+        cluster, before, rotate = self.rotated("jaeger")
+        rotate()
+        steps = ["lock" if "configmap" in args and "create" in args else "unlock" if "configmap" in args
+                 else "password read" if "jsonpath={.data." in args[-1] else "write" if args[:1] == ["replace"] or "exec" in args
+                 else None for _context, args, _body in cluster.calls]
+        steps = [step for step in steps if step]
+        self.assertEqual("lock", steps[0])
+        self.assertEqual("unlock", steps[-1])
+        self.assertEqual(1, steps.count("lock"))
+        self.assertIn("write", steps)
+        # An interrupted rotation leaves the lock, and the next one says so without changing anything.
+        cluster.locks.add(security.LOCK)
+        cluster.calls.clear()
+        with self.assertRaisesRegex(security.Refused, "or one was interrupted. Nothing was changed. When none is running, delete it"):
+            security.rotate("fixture", "jaeger", run=cluster)
+        self.assertEqual([], [args for _c, args, _b in cluster.calls if args[:1] == ["replace"] or "exec" in args])
+        self.assertEqual({security.LOCK}, cluster.locks)
 
     def test_an_unknown_account_or_an_incomplete_bootstrap_is_refused(self):
         cluster = Cluster()

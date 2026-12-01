@@ -310,6 +310,12 @@ def request(context, run, user, password, method, path, body):
                curl_config(user, password, method, path, body)).strip()
 
 
+# One rotation at a time. Each one reads the internal users file, changes one entry and writes the
+# whole file back, so two at once would drop one of the new hashes. kubectl create fails if the
+# ConfigMap exists, which makes it a lock that every administrator's rotation sees.
+LOCK = "opensearch-security-rotation"
+
+
 def rotate(context, user, run=kubectl, new_password=lambda: secrets.token_urlsafe(32), hasher=None):
     """Replace one account's password: in the running cluster, in its Secret and in the internal users file.
 
@@ -322,33 +328,70 @@ def rotate(context, user, run=kubectl, new_password=lambda: secrets.token_urlsaf
     missing = sorted(key for key, state in states(run, context).items() if state != "present")
     if missing:
         raise Refused("Secret %s/%s is not present; run bootstrap first" % missing[0])
+    try:
+        run(context, ["-n", NAMESPACE, "create", "configmap", LOCK])
+    except Refused:
+        raise Refused(f"ConfigMap {NAMESPACE}/{LOCK} exists: another rotation is running, or one was interrupted. "
+                      "Nothing was changed. When none is running, delete it and run this again") from None
+    try:
+        return rotate_locked(context, account, run, new_password, hasher)
+    finally:
+        try:
+            run(context, ["-n", NAMESPACE, "delete", "configmap", LOCK, "--ignore-not-found"])
+        except Refused:
+            print(f"ConfigMap {NAMESPACE}/{LOCK} could not be deleted; delete it before the next rotation", file=sys.stderr)
+
+
+def rotate_locked(context, account, run, new_password, hasher):
+    """The rotation itself. Everything it changes is read here, after the lock was taken."""
+    def read(namespace, name, key):
+        return base64.b64decode(run(context, ["-n", namespace, "get", "secret", name, "-o",
+                                              "jsonpath={.data." + key.replace(".", "\\.") + "}"])).decode()
+
+    def replace(namespace, name, data):
+        run(context, ["replace", "-f", "-"], json.dumps(manifest(namespace, name, data)))
+
     admin = next(a for a in ACCOUNTS if a.user == "security-admin")
     admin_password = stored_password(run, context, admin)
-    users_text = base64.b64decode(run(context, ["-n", NAMESPACE, "get", "secret", USERS[0], "-o",
-                                                "jsonpath={.data." + USERS[1][0].replace(".", "\\.") + "}"])).decode()
-    users = yaml.safe_load(users_text)
+    # The account's whole Secret as it is now, to put back if a later step fails: for the
+    # Dashboards server that includes the session cookie key.
+    original = {key: read(account.namespace, account.secret, key) for key in FORM_KEYS[account.form]}
+    users = yaml.safe_load(read(NAMESPACE, USERS[0], USERS[1][0]))
     previous = dict(users[account.user])
     password = new_password()
     replacement = (hasher or (lambda values: hash_passwords(context, values, run)))([password])[0]
 
-    def stored(entry):
-        return {"hash": entry["hash"], "description": entry.get("description", "")}
+    def live(entry, as_password):
+        status = request(context, run, admin.user, as_password, "PUT", "_plugins/_security/api/internalusers/" + account.user,
+                         {"hash": entry["hash"], "description": entry.get("description", "")})
+        if status not in ("200", "201"):
+            raise Refused(f"The security API refused the password of {account.user} ({status})")
 
-    path = "_plugins/_security/api/internalusers/" + account.user
-    status = request(context, run, admin.user, admin_password, "PUT", path, stored(dict(previous, hash=replacement)))
-    if status not in ("200", "201"):
-        raise Refused(f"The security API refused the new password of {account.user} ({status}); nothing was changed")
-    # From here the cluster expects the new password. If a Secret cannot follow, put the old hash back.
-    current_admin = password if account is admin else admin_password
     try:
+        live(dict(previous, hash=replacement), admin_password)
+    except Refused as error:
+        raise Refused(f"{error}; nothing was changed") from None
+    # From here the cluster expects the new password, also from the administrator if that is the
+    # account. Each completed step is undone, newest first, if a later one fails.
+    undo = [("the running cluster", lambda: live(previous, password if account is admin else admin_password))]
+    try:
+        replace(account.namespace, account.secret, account_data(account, password, new_password))
+        undo.append((f"Secret {account.namespace}/{account.secret}", lambda: replace(account.namespace, account.secret, original)))
         users[account.user]["hash"] = replacement
-        for namespace, name, data in ((account.namespace, account.secret, account_data(account, password, new_password)),
-                                      (NAMESPACE, USERS[0], {USERS[1][0]: yaml.safe_dump(users, sort_keys=False)})):
-            run(context, ["replace", "-f", "-"], json.dumps(manifest(namespace, name, data)))
+        replace(NAMESPACE, USERS[0], {USERS[1][0]: yaml.safe_dump(users, sort_keys=False)})
     except Refused:
-        restored = request(context, run, admin.user, current_admin, "PUT", path, stored(previous))
-        raise Refused(f"A Secret of {account.user} could not be replaced; the previous password was "
-                      + ("restored" if restored in ("200", "201") else "NOT restored: repair it before anything restarts")) from None
+        kept = []
+        for label, step in reversed(undo):
+            try:
+                step()
+            except Refused:
+                kept.append(label)
+        if kept:
+            raise Refused(f"A Secret of {account.user} could not be replaced, and the previous password was NOT restored in "
+                          + " and ".join(kept) + ", which still holds the new one. Its readers fail until that is "
+                          "repaired; repair it before anything restarts") from None
+        raise Refused(f"A Secret of {account.user} could not be replaced; the previous password was restored "
+                      "in the running cluster and in its Secret") from None
     return RESTART[account.user]
 
 

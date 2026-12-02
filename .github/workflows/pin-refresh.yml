@@ -21,6 +21,11 @@ on:
 permissions:
   contents: read
 
+# Not the default `bash -e`: with pipefail, a failed refresh fails the step it is piped from.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: pin-refresh-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -46,7 +51,7 @@ jobs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
         if [ ! -f scripts/demo/pin_refresh.py ]; then
-          echo "::notice::This branch was cut before the refresh tool reached main. Tick the rebase checkbox in the pull request, or follow CONTRIBUTING.md by hand."
+          echo "::notice::This branch was cut before the refresh tool reached main. If nobody but Renovate has pushed to it, tick the rebase checkbox in the pull request. Otherwise follow CONTRIBUTING.md by hand."
           exit 0
         fi
         python3 scripts/demo/pin_refresh.py --pr "$PR_NUMBER" --run "$GITHUB_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"

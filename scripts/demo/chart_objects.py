@@ -48,6 +48,8 @@ import pr_render_diff as render_diff
 ROOT = Path(__file__).resolve().parents[2]
 INVENTORY = ROOT / "ops/rbac/chart-objects.json"
 TOOLS = Path(__file__).with_name("helmfile-tools.lock.json")
+# Printed when --write or --check exits 1 for this reason alone; pin_refresh.py tells it from a failure by this text.
+CRD_DRIFT = "The rendered CRDs and the named CRD get grant in ops/rbac/deployer.yaml differ."
 # Where make validate (equivalence.py) also pulls the lock-verified archives.
 ARCHIVES = ".tools/chart-archives"
 PROCEDURE = "docs/deployer-access.md#changing-the-role"
@@ -388,7 +390,7 @@ def main(argv=None, out=sys.stdout, root=ROOT):
     crd_drift = report_crds(crds, granted, out)
     if crd_drift:
         # --write cannot fix this: the grant is an access change a person reviews.
-        print("\nThe rendered CRDs and the named CRD get grant in ops/rbac/deployer.yaml differ. Change the grant\n"
+        print("\n" + CRD_DRIFT + " Change the grant\n"
               "and MONITORING_CRDS in scripts/demo/deployer_access.py together: " + PROCEDURE, file=sys.stderr)
     if not (missing or hooks or stale):
         print("\nEvery rendered object and Helmfile release has a reviewed record.", file=out)

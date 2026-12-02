@@ -6,6 +6,7 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ import yaml
 
 import changelog_check
 import chart_archives
+import chart_objects
 import helmfile_tools
 import pin_refresh
 
@@ -58,7 +60,7 @@ class Checkout:
 
     def __init__(self, directory, tools=None, charts=None, changelog=CHANGELOG):
         self.root = Path(directory)
-        self.calls, self.codes, self.extra, self.workflow_run = [], {}, [], None
+        self.calls, self.codes, self.stderr, self.extra, self.workflow_run = [], {}, {}, [], None
         self.publish = dict(charts or {"kube-prometheus-stack-93.9.0.tgz": SHA})
         tools = tools or {name: tool("v1.0.0") for name in helmfile_tools.ARCHIVES}
         self.write(pin_refresh.TOOLS_LOCK, {"tools": tools})
@@ -87,7 +89,7 @@ class Checkout:
         self.calls.append(command)
         key = tuple(command)
         if key in self.codes:
-            return self.codes[key]
+            return self.codes[key], self.stderr.get(key, "")
         if command[:3] == pin_refresh.REFRESH_TOOL:
             lock = self.read(pin_refresh.TOOLS_LOCK)
             entry = lock["tools"][command[3]]
@@ -103,7 +105,7 @@ class Checkout:
             self.write(pin_refresh.INVENTORY, inventory)
         else:
             raise AssertionError(command)
-        return 0
+        return 0, ""
 
     def main(self, pr=230, today="2026-12-02"):
         out = io.StringIO()
@@ -189,10 +191,10 @@ class RefreshTests(unittest.TestCase):
         original = checkout.run
 
         def run(root, command):
-            code = original(root, command)
+            result = original(root, command)
             if command == pin_refresh.WRITE_INVENTORY:
                 checkout.write(pin_refresh.INVENTORY, {"chartArchiveSHA256": checkout.publish, "records": [{"kind": "Job"}]})
-            return code
+            return result
 
         checkout.run = run
         code, out = checkout.main()
@@ -203,11 +205,32 @@ class RefreshTests(unittest.TestCase):
     def test_changed_crd_names_keep_the_patch_and_say_what_a_person_reviews(self):
         checkout = Checkout(self.directory)
         checkout.publish = {"kube-prometheus-stack-94.0.0.tgz": "c" * 64}
-        checkout.codes[tuple(pin_refresh.WRITE_INVENTORY)] = 1
+        key = tuple(pin_refresh.WRITE_INVENTORY)
+        checkout.codes[key], checkout.stderr[key] = 1, "\n" + chart_objects.CRD_DRIFT + " Change the grant\n"
         code, out = checkout.main()
         self.assertEqual(0, code)
+        self.assertIn("- chart `kube-prometheus-stack`: 93.9.0 to 94.0.0", out)
         self.assertIn("The rendered CRD names differ from the deployer role's named grant", out)
         self.assertIn("docs/deployer-access.md#changing-the-role", out)
+
+    def test_changed_crd_names_are_reported_when_nothing_else_is_stale(self):
+        checkout = Checkout(self.directory)
+        key = tuple(pin_refresh.WRITE_INVENTORY)
+        checkout.codes[key], checkout.stderr[key] = 1, chart_objects.CRD_DRIFT
+        code, out = checkout.main()
+        self.assertEqual(0, code)
+        self.assertTrue(out.startswith("Nothing is stale"))
+        self.assertIn("The rendered CRD names differ", out)
+
+    def test_exit_code_one_without_the_crd_message_is_a_failure(self):
+        # The tools wrapper exits 1 for a failed download, and an uncaught error exits 1 too.
+        checkout = Checkout(self.directory)
+        checkout.publish = {"kube-prometheus-stack-94.0.0.tgz": "c" * 64}
+        key = tuple(pin_refresh.WRITE_INVENTORY)
+        checkout.codes[key], checkout.stderr[key] = 1, "Checksum mismatch for helm-v4.3.2-linux-amd64.tar.gz"
+        with self.assertRaisesRegex(pin_refresh.Failed, "chart_objects.py --write failed"):
+            pin_refresh.refresh(checkout.root, checkout.run)
+        self.assertIn(chart_objects.CRD_DRIFT, (ROOT / "scripts/demo/chart_objects.py").read_text())
 
     def test_a_failed_command_fails_the_run(self):
         for command, message in ((pin_refresh.REFRESH_CHARTS, "update-chart-archives.py failed"),
@@ -241,6 +264,27 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual("error: the refresh changed a file it does not own: helmfile.yaml\n", message)
         self.assertEqual(("CHANGELOG.md", "ops/rbac/chart-objects.json", "scripts/demo/chart-archives.lock.json",
                           "scripts/demo/helmfile-tools.lock.json"), pin_refresh.ALLOWED)
+
+    def test_the_real_commands_and_git_are_read_as_the_fixtures_assume(self):
+        log, sys.stderr = sys.stderr, io.StringIO()
+        try:
+            code, errors = pin_refresh.execute(
+                ROOT, [sys.executable, "-c", "import sys; print('out'); sys.stderr.write('err'); sys.exit(3)"])
+            self.assertEqual((3, "err", "out\nerr"), (code, errors, sys.stderr.getvalue()))
+        finally:
+            sys.stderr = log
+        git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-C", self.directory]
+        subprocess.run(git + ["init", "-q"], check=True)
+        for name in ("CHANGELOG.md", "kept.txt"):
+            (Path(self.directory) / name).write_text("one\n")
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "fixture"], check=True)
+        self.assertEqual([], pin_refresh.changed_files(Path(self.directory)))
+        (Path(self.directory) / "CHANGELOG.md").write_text("two\n")
+        (Path(self.directory) / "new file.txt").write_text("new\n")
+        subprocess.run(git + ["add", "CHANGELOG.md"], check=True)
+        # A staged change and a new file both count. Git quotes a name with a space, which is then refused as unowned.
+        self.assertEqual(['"new file.txt"', "CHANGELOG.md"], pin_refresh.changed_files(Path(self.directory)))
 
     def test_stale_tools_are_found_from_the_checksum_keys(self):
         tools = {"helm": tool("v4.3.2"), "helmfile": tool("v1.8.5", keys="v1.8.4"), "kubeconform": tool("v0.8.0")}
@@ -286,6 +330,13 @@ class ChangelogTests(unittest.TestCase):
         only = "# Changelog\n\n## 2026-12-01\n\n### Changed\n\n- One.\n"
         self.assertEqual(only + self.BULLET, pin_refresh.add_entry(only, self.BULLET, "2026-12-01"))
 
+    def test_a_file_without_a_final_newline_and_an_empty_category_keep_the_layout(self):
+        self.assertEqual("# Changelog\n\n## 2026-12-01\n\n### Changed\n\n- One.\n" + self.BULLET,
+                         pin_refresh.add_entry("# Changelog\n\n## 2026-12-01\n\n### Changed\n\n- One.", self.BULLET, "2026-12-01"))
+        empty = "# Changelog\n\n## 2026-12-01\n\n### Changed\n\n### Fixed\n\n- One.\n"
+        self.assertEqual("# Changelog\n\n## 2026-12-01\n\n### Changed\n\n" + self.BULLET + "\n### Fixed\n\n- One.\n",
+                         pin_refresh.add_entry(empty, self.BULLET, "2026-12-01"))
+
     def test_a_newer_top_date_is_used_instead_of_adding_an_older_one(self):
         text = pin_refresh.add_entry(CHANGELOG, self.BULLET, "2026-11-30")
         self.assertEqual([], changelog_check.parse(text)[0])
@@ -304,6 +355,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_workflow_reads_only_and_never_runs_with_the_base_repository_token(self):
         self.assertEqual({"contents": "read"}, self.workflow["permissions"])
+        # The refresh is piped into the summary. Without pipefail the step would pass when the script fails.
+        self.assertEqual({"run": {"shell": "bash"}}, self.workflow["defaults"])
+        self.assertTrue(all("shell" not in step for step in self.job["steps"]))
         self.assertNotIn("permissions", self.job)
         self.assertNotIn("secrets.", self.source)
         self.assertNotIn("pull_request_target", self.source)
@@ -359,9 +413,8 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("`python3 scripts/demo/pin_refresh.py`", self.section)
         for name in pin_refresh.ALLOWED:
             self.assertIn(f"`{name}`", self.section, name)
-        named = self.section[self.section.index("changes `helmfile.yaml`"):self.section.index("On the PR head")]
         for path in self.workflow[True]["pull_request"]["paths"]:
-            self.assertIn(f"`{path.rsplit('/', 1)[-1] if path.endswith('deploy-all.sh') else path}`", named, path)
+            self.assertIn(f"`{path.rsplit('/', 1)[-1] if path.endswith('deploy-all.sh') else path}`", self.section, path)
 
     def test_the_documented_commands_are_the_ones_the_job_prints(self):
         printed = pin_refresh.APPLY.format(pr="<number>", run="<run>")

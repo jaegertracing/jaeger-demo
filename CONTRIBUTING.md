@@ -269,7 +269,9 @@ other than the four below changed.
    under `Changed` and the UTC date of the run that names the old and the new
    version and links the PR. Add what the next deployment replaces, and move the
    entry if the merge lands on a later date. The job adds no entry when the
-   changelog already links the PR or when no lock names a new version.
+   changelog already links the PR or when no lock names a new version. When `main`
+   gains a section for the same date before the merge, updating the branch
+   conflicts in `CHANGELOG.md`; keep both entries under the one date heading.
 
 4. Commit with `git commit -s`, run the checks and push:
 

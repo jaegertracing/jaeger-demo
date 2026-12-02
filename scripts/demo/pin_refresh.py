@@ -26,6 +26,7 @@ import sys
 import textwrap
 
 import chart_archives
+import chart_objects
 import changelog_check
 import helmfile_tools
 
@@ -54,8 +55,6 @@ git diff --cached
 ```
 
 Then commit with `git commit -s`, run the checks and push: CONTRIBUTING.md, "Completing a Renovate update"."""
-# chart_objects.py --write exits 1 after writing when the CRD names changed, which a person reviews.
-INVENTORY_WRITTEN = (0, 1)
 
 
 class Failed(Exception):
@@ -63,8 +62,13 @@ class Failed(Exception):
 
 
 def execute(root, command):
-    """Run one refresh command in the checkout. Its output goes to the job log, not into the summary on stdout."""
-    return subprocess.run(command, cwd=root, check=False, stdout=sys.stderr).returncode
+    """Run one refresh command in the checkout. Returns (exit code, stderr).
+
+    All of its output goes to the job log on stderr, so that stdout holds the summary only.
+    """
+    done = subprocess.run(command, cwd=root, check=False, capture_output=True, text=True)
+    sys.stderr.write(done.stdout + done.stderr)
+    return done.returncode, done.stderr
 
 
 def stale_tools(tools):
@@ -88,19 +92,22 @@ def refresh(root, run=execute):
     moves, notes = [], []
     tools = json.loads((root / TOOLS_LOCK).read_text())["tools"]
     for name, old in stale_tools(tools).items():
-        if run(root, REFRESH_TOOL + [name]):
+        if run(root, REFRESH_TOOL + [name])[0]:
             raise Failed(f"helmfile_tools.py refresh {name} failed")
         moves.append(("tool", name, " and ".join(old) or "no checksums", tools[name]["version"]))
     before = chart_versions(root)
-    if run(root, REFRESH_CHARTS):
+    if run(root, REFRESH_CHARTS)[0]:
         raise Failed("update-chart-archives.py failed")
     after = chart_versions(root)
     moves += [("chart", name, before.get(name, "no pin"), version)
               for name, version in sorted(after.items()) if before.get(name) != version]
-    code = run(root, WRITE_INVENTORY)
-    if code not in INVENTORY_WRITTEN:
+    code, errors = run(root, WRITE_INVENTORY)
+    # --write exits 1 after writing when only the CRD names changed, which a person reviews. The pinned
+    # tools wrapper and an uncaught error exit 1 too, so the code alone does not say the inventory was written.
+    drift = code == 1 and chart_objects.CRD_DRIFT in errors
+    if code and not drift:
         raise Failed("chart_objects.py --write failed")
-    if code:
+    if drift:
         notes.append("The rendered CRD names differ from the deployer role's named grant. Change the grant before "
                      "merging: docs/deployer-access.md#changing-the-role.")
     return moves, notes
@@ -122,7 +129,7 @@ def entry(moves, pr):
 
 def add_entry(text, bullet, today):
     """Return the changelog with the bullet under today's date and the Changed category."""
-    lines = text.splitlines(keepends=True)
+    lines = (text if text.endswith("\n") else text + "\n").splitlines(keepends=True)
     dates = [i for i, line in enumerate(lines) if changelog_check.DATE_HEADING.match(line.rstrip("\n"))]
     if not dates:
         raise Failed(f"{CHANGELOG} has no dated heading")
@@ -137,7 +144,8 @@ def add_entry(text, bullet, today):
         at = min([i for i, _name in headings if i > existing[0]] + [end])
         while not lines[at - 1].strip():
             at -= 1
-        return "".join(lines[:at] + [bullet] + lines[at:])
+        first = ["\n"] if at == existing[0] + 1 else []
+        return "".join(lines[:at] + first + [bullet] + lines[at:])
     order = changelog_check.CATEGORIES
     later = [i for i, name in headings if name in order and order.index(name) > order.index(CATEGORY)]
     at = later[0] if later else end
@@ -145,7 +153,8 @@ def add_entry(text, bullet, today):
 
 
 def changed_files(root):
-    done = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, check=True,
+    """Every path that differs from HEAD, new files included, so that nothing outside the patch goes unseen."""
+    done = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root, check=True,
                           capture_output=True, text=True)
     return sorted(line[3:] for line in done.stdout.splitlines())
 
@@ -172,6 +181,8 @@ def main(argv=None, root=ROOT, run=execute, changed=changed_files, today=None, o
         return 1
     if not files:
         print("Nothing is stale: the locks, the inventory and the changelog need no refresh.", file=out)
+        for note in notes:
+            print("\n" + note, file=out)
         return 0
     print("The refresh changed:\n", file=out)
     for name in files:

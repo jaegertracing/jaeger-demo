@@ -191,10 +191,14 @@ that is what makes the check daily or better. Each Renovate PR links the job log
 the runs that happened. A release is proposed once it is seven days old, a fix for
 a vulnerability alert at once, and nothing is automerged.
 
-An image tag, digest or requirements update needs only its changelog entry. The
-kubectl hook image is the one exception: Renovate raises its digest only, because
-its tag moves with the Kubernetes pins that `scripts/demo/version_literals_test.py`
-lists. A chart or tool version update also leaves a
+An image tag, digest or requirements update needs only its changelog entry. Two
+hook images in `examples/oci/monitoring-values.yaml` are the exception:
+`renovate.json` disables their tag updates, so Renovate raises their digests only.
+The kubectl tag moves with the Kubernetes pins that
+`scripts/demo/version_literals_test.py` lists. The `kube-webhook-certgen` tag moves
+with the kube-prometheus-stack chart: `scripts/demo/oci_test.py` fails until it
+equals the chart's default, so change it in the chart update's PR. A chart or tool
+version update also leaves a
 [second location](#dependency-pins-with-a-second-location) stale, and its checks fail
 until a maintainer pushes the refreshed files to the bot's branch. CI builds those
 files; the push stays with a maintainer. The hosted app runs no repository command

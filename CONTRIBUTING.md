@@ -174,10 +174,86 @@ make renovate-discovery
 ```
 
 The script runs the configuration validator, the extraction, and the checker. Set
-`CONTAINER_ENGINE=podman` to use Podman instead of Docker. Renovate considers hosted updates daily, waits
-seven days, and never automerges them. Preserve paired OpenSearch/Dashboards 3.x
-updates. Do not duplicate dependency
-bumps already managed by automation.
+`CONTAINER_ENGINE=podman` to use Podman instead of Docker. Preserve paired
+OpenSearch/Dashboards 3.x updates. Do not duplicate dependency bumps already managed
+by automation.
+
+## Completing a Renovate update
+
+Renovate runs as the Mend-hosted app. `renovate.json` restricts no update to a
+schedule: the repository default and the rule for the hosted demo paths are both
+`at any time`, so every run of the app can raise an update. Mend starts those runs,
+not this repository. Its
+[plan table](https://docs.renovatebot.com/mend-hosted/overview/#resources-and-scheduling)
+lists a run at least every four hours for an active repository, and that is what
+makes the check daily or better. The
+[job log](https://developer.mend.io/github/jaegertracing/jaeger-demo) shows the runs
+that happened. A release is proposed once it is seven days old, and nothing is
+automerged.
+
+An image tag, digest or requirements update needs only its changelog entry. A chart
+or tool version update also leaves a
+[second location](#dependency-pins-with-a-second-location) stale, and its checks fail
+until a maintainer pushes the refreshed files to the bot's branch. That step is
+manual on purpose. The hosted app runs no repository command
+([post-upgrade tasks](https://docs.renovatebot.com/configuration-options/#postupgradetasks)
+are blocked there by default). Its branches are on the bot's fork, which a workflow
+of this repository cannot push to. The changelog entry needs a maintainer's push in
+any case.
+
+1. Check out the bot's branch. The bot allows maintainer edits, and `gh pr checkout`
+   sets the branch up to push to its fork:
+
+   ```bash
+   gh pr checkout <number>
+   ```
+
+   Until someone else pushes to the branch, Renovate recreates it when it conflicts
+   with `main` or a newer version passes the release age. If the PR head moved before
+   your push, check it out again and repeat the next step.
+
+2. Refresh what the update left stale, and review the diff.
+
+   | The PR changes | Run | Commit |
+   | --- | --- | --- |
+   | A chart version in `helmfile.yaml` and its `deploy-all.sh` | `python3 scripts/utils/update-chart-archives.py`, then `python3 scripts/demo/helmfile_tools.py run -- python3 scripts/demo/chart_objects.py --write` | `scripts/demo/chart-archives.lock.json` and `ops/rbac/chart-objects.json` |
+   | A tool version in `scripts/demo/helmfile-tools.lock.json` | `python3 scripts/demo/helmfile_tools.py refresh <tool>` with `helm`, `helmfile`, `helm-diff` or `kubeconform`, then `make helmfile-tools` | The lock, and each literal that `scripts/demo/version_literals_test.py` lists |
+   | The Jaeger chart commit in `scripts/demo/jaeger-chart.sh` | The `chart_objects.py --write` command above | `ops/rbac/chart-objects.json`, and by hand the `jaegerDependencies` of the chart lock when the commit changes the chart's `Chart.lock` |
+
+   New records in `ops/rbac/chart-objects.json` mean the chart added or renamed
+   objects. The deployer role may then need a change that an administrator applies
+   before the merge ([changing the role](docs/deployer-access.md#changing-the-role)).
+
+3. Add the [changelog](#changelog) entry to `CHANGELOG.md`: under `Changed`, the
+   old and the new version, what the next deployment replaces, and the PR link.
+
+4. Commit with `git commit -s`, run the checks and push:
+
+   ```bash
+   make lint
+   make test
+   python3 scripts/demo/changelog_check.py origin/main HEAD
+   git push
+   ```
+
+5. Keep the branch current yourself from here. After a push by anyone else, Renovate
+   [stops updating the branch](https://docs.renovatebot.com/updating-rebasing/#no-rebasing-if-you-have-made-edits).
+   Use `gh pr update-branch <number>` when `main` moves. Do not tick the rebase
+   checkbox in the PR body: Renovate then recreates the branch without your commits.
+
+6. Get a review from another maintainer. Branch protection on `main` requires an
+   approval from someone other than the last pusher, so the maintainer who pushed
+   cannot approve the PR. Without a second code owner, an administrator merges it
+   under the review bypass; the required checks still apply. Read the rule with
+   `gh api repos/jaegertracing/jaeger-demo/branches/main/protection`.
+
+7. Squash-merge under a subject in the repository's form. Renovate's titles are not
+   capitalized after the prefix, so set it, for example
+   `chore(deps): Update kube-prometheus-stack to 93.9.0`.
+
+A merge is not a deployment. The next scheduled run applies a merged chart change
+unattended; to upgrade under review instead, pause the schedule before merging
+([daily component updates](docs/releases.md#daily-component-updates)).
 
 ## Production changes
 

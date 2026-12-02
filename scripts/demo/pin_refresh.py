@@ -62,13 +62,13 @@ class Failed(Exception):
 
 
 def execute(root, command):
-    """Run one refresh command in the checkout. Returns (exit code, stderr).
+    """Run one refresh command in the checkout. Returns its exit status.
 
     All of its output goes to the job log on stderr, so that stdout holds the summary only.
     """
     done = subprocess.run(command, cwd=root, check=False, capture_output=True, text=True)
     sys.stderr.write(done.stdout + done.stderr)
-    return done.returncode, done.stderr
+    return done.returncode
 
 
 def stale_tools(tools):
@@ -92,19 +92,19 @@ def refresh(root, run=execute):
     moves, notes = [], []
     tools = json.loads((root / TOOLS_LOCK).read_text())["tools"]
     for name, old in stale_tools(tools).items():
-        if run(root, REFRESH_TOOL + [name])[0]:
+        if run(root, REFRESH_TOOL + [name]):
             raise Failed(f"helmfile_tools.py refresh {name} failed")
         moves.append(("tool", name, " and ".join(old) or "no checksums", tools[name]["version"]))
     before = chart_versions(root)
-    if run(root, REFRESH_CHARTS)[0]:
+    if run(root, REFRESH_CHARTS):
         raise Failed("update-chart-archives.py failed")
     after = chart_versions(root)
     moves += [("chart", name, before.get(name, "no pin"), version)
               for name, version in sorted(after.items()) if before.get(name) != version]
-    code, errors = run(root, WRITE_INVENTORY)
-    # --write exits 1 after writing when only the CRD names changed, which a person reviews. The pinned
-    # tools wrapper and an uncaught error exit 1 too, so the code alone does not say the inventory was written.
-    drift = code == 1 and chart_objects.CRD_DRIFT in errors
+    code = run(root, WRITE_INVENTORY)
+    # --write returns this status after it has written the inventory, when only the CRD names differ from the
+    # grant, which a person reviews. Every other non-zero status is a run that may not have written it.
+    drift = code == chart_objects.CRD_DRIFT_ONLY
     if code and not drift:
         raise Failed("chart_objects.py --write failed")
     if drift:

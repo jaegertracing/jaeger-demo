@@ -249,8 +249,8 @@ other than the four below changed.
 
    New records in `ops/rbac/chart-objects.json` mean the chart added or renamed
    objects. `--write` removes no record. When the CRD names changed it still writes
-   the inventory, and the job summary says that the named grant has to change; the
-   chart objects entry of
+   the inventory and exits with status 3, and the job summary says that the named
+   grant has to change; the chart objects entry of
    [dependency pins with a second location](#dependency-pins-with-a-second-location)
    has the rest. If the deployer role has to change, change `ops/rbac/deployer.yaml`
    in the PR until `scripts/demo/deployer_access_test.py` passes. An administrator

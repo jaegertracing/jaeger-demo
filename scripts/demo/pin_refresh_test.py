@@ -60,7 +60,7 @@ class Checkout:
 
     def __init__(self, directory, tools=None, charts=None, changelog=CHANGELOG):
         self.root = Path(directory)
-        self.calls, self.codes, self.stderr, self.extra, self.workflow_run = [], {}, {}, [], None
+        self.calls, self.codes, self.extra, self.workflow_run = [], {}, [], None
         self.publish = dict(charts or {"kube-prometheus-stack-93.9.0.tgz": SHA})
         tools = tools or {name: tool("v1.0.0") for name in helmfile_tools.ARCHIVES}
         self.write(pin_refresh.TOOLS_LOCK, {"tools": tools})
@@ -89,7 +89,7 @@ class Checkout:
         self.calls.append(command)
         key = tuple(command)
         if key in self.codes:
-            return self.codes[key], self.stderr.get(key, "")
+            return self.codes[key]
         if command[:3] == pin_refresh.REFRESH_TOOL:
             lock = self.read(pin_refresh.TOOLS_LOCK)
             entry = lock["tools"][command[3]]
@@ -105,7 +105,7 @@ class Checkout:
             self.write(pin_refresh.INVENTORY, inventory)
         else:
             raise AssertionError(command)
-        return 0, ""
+        return 0
 
     def main(self, pr=230, today="2026-12-02"):
         out = io.StringIO()
@@ -206,7 +206,7 @@ class RefreshTests(unittest.TestCase):
         checkout = Checkout(self.directory)
         checkout.publish = {"kube-prometheus-stack-94.0.0.tgz": "c" * 64}
         key = tuple(pin_refresh.WRITE_INVENTORY)
-        checkout.codes[key], checkout.stderr[key] = 1, "\n" + chart_objects.CRD_DRIFT + " Change the grant\n"
+        checkout.codes[key] = chart_objects.CRD_DRIFT_ONLY
         code, out = checkout.main()
         self.assertEqual(0, code)
         self.assertIn("- chart `kube-prometheus-stack`: 93.9.0 to 94.0.0", out)
@@ -216,21 +216,23 @@ class RefreshTests(unittest.TestCase):
     def test_changed_crd_names_are_reported_when_nothing_else_is_stale(self):
         checkout = Checkout(self.directory)
         key = tuple(pin_refresh.WRITE_INVENTORY)
-        checkout.codes[key], checkout.stderr[key] = 1, chart_objects.CRD_DRIFT
+        checkout.codes[key] = chart_objects.CRD_DRIFT_ONLY
         code, out = checkout.main()
         self.assertEqual(0, code)
         self.assertTrue(out.startswith("Nothing is stale"))
         self.assertIn("The rendered CRD names differ", out)
 
-    def test_exit_code_one_without_the_crd_message_is_a_failure(self):
-        # The tools wrapper exits 1 for a failed download, and an uncaught error exits 1 too.
-        checkout = Checkout(self.directory)
-        checkout.publish = {"kube-prometheus-stack-94.0.0.tgz": "c" * 64}
-        key = tuple(pin_refresh.WRITE_INVENTORY)
-        checkout.codes[key], checkout.stderr[key] = 1, "Checksum mismatch for helm-v4.3.2-linux-amd64.tar.gz"
-        with self.assertRaisesRegex(pin_refresh.Failed, "chart_objects.py --write failed"):
-            pin_refresh.refresh(checkout.root, checkout.run)
-        self.assertIn(chart_objects.CRD_DRIFT, (ROOT / "scripts/demo/chart_objects.py").read_text())
+    def test_only_the_crd_drift_status_keeps_the_patch(self):
+        # The tools wrapper exits 1 for a failed download, and so does an error raised after the CRD message
+        # was printed and before the inventory was written. Neither may pass for a written inventory.
+        self.assertNotIn(chart_objects.CRD_DRIFT_ONLY, (0, 1, 2))
+        for status in (1, 2, -9, 137):
+            with self.subTest(status=status):
+                checkout = Checkout(tempfile.mkdtemp(dir=self.directory))
+                checkout.publish = {"kube-prometheus-stack-94.0.0.tgz": "c" * 64}
+                checkout.codes[tuple(pin_refresh.WRITE_INVENTORY)] = status
+                with self.assertRaisesRegex(pin_refresh.Failed, "chart_objects.py --write failed"):
+                    pin_refresh.refresh(checkout.root, checkout.run)
 
     def test_a_failed_command_fails_the_run(self):
         for command, message in ((pin_refresh.REFRESH_CHARTS, "update-chart-archives.py failed"),
@@ -268,9 +270,9 @@ class RefreshTests(unittest.TestCase):
     def test_the_real_commands_and_git_are_read_as_the_fixtures_assume(self):
         log, sys.stderr = sys.stderr, io.StringIO()
         try:
-            code, errors = pin_refresh.execute(
+            code = pin_refresh.execute(
                 ROOT, [sys.executable, "-c", "import sys; print('out'); sys.stderr.write('err'); sys.exit(3)"])
-            self.assertEqual((3, "err", "out\nerr"), (code, errors, sys.stderr.getvalue()))
+            self.assertEqual((3, "out\nerr"), (code, sys.stderr.getvalue()))
         finally:
             sys.stderr = log
         git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-C", self.directory]

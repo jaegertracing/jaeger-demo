@@ -20,6 +20,19 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-02
+
+### Fixed
+
+- The Helmfile runbook rehearsal in the `operations` CI job no longer fails now
+  and then at `ownership-apply` for `jaeger`. It reads every ownership plan,
+  for adoption and de-adoption, only once the trace generators' old Pods have
+  finished terminating; before, only de-adoption waited. The runbook, the
+  planner and the patch script are unchanged: a plan that is stale is still
+  refused without a write
+  ([#236](https://github.com/jaegertracing/jaeger-demo/pull/236),
+  fixes [#235](https://github.com/jaegertracing/jaeger-demo/issues/235)).
+
 ## 2026-12-01
 
 ### Changed

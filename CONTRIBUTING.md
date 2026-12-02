@@ -191,8 +191,10 @@ that is what makes the check daily or better. Each Renovate PR links the job log
 the runs that happened. A release is proposed once it is seven days old, a fix for
 a vulnerability alert at once, and nothing is automerged.
 
-An image tag, digest or requirements update needs only its changelog entry. A chart
-or tool version update also leaves a
+An image tag, digest or requirements update needs only its changelog entry. The
+kubectl hook image is the one exception: Renovate raises its digest only, because
+its tag moves with the Kubernetes pins that `scripts/demo/version_literals_test.py`
+lists. A chart or tool version update also leaves a
 [second location](#dependency-pins-with-a-second-location) stale, and its checks fail
 until a maintainer pushes the refreshed files to the bot's branch. CI builds those
 files; the push stays with a maintainer. The hosted app runs no repository command
@@ -240,7 +242,7 @@ other than the four below changed.
    | --- | --- | --- | --- |
    | A chart version in `helmfile.yaml` and its `deploy-all.sh` | `python3 scripts/utils/update-chart-archives.py`, then `python3 scripts/demo/helmfile_tools.py run -- python3 scripts/demo/chart_objects.py --write` | `scripts/demo/chart-archives.lock.json` and `ops/rbac/chart-objects.json` | A role change, when the inventory gained records |
    | A tool version in `scripts/demo/helmfile-tools.lock.json` | `python3 scripts/demo/helmfile_tools.py refresh <tool>` with `helm`, `helmfile`, `helm-diff` or `kubeconform`, then the inventory command above | The lock's checksums | For Helm, each literal that `scripts/demo/version_literals_test.py` lists. For helm-diff, the release named in `scripts/demo/deployer_access.py`, once its requests are read again; `scripts/demo/deployer_access_test.py` fails until then |
-   | The Jaeger chart commit in `scripts/demo/jaeger-chart.sh` | The inventory command above | `ops/rbac/chart-objects.json` when the render changed | The `jaegerDependencies` of the chart lock when the commit changes the chart's `Chart.lock`, and the changelog entry |
+   | The Jaeger chart commit in `scripts/demo/jaeger-chart.sh` | The inventory command above | `ops/rbac/chart-objects.json` when the render changed | The changelog entry. When the commit changes the chart's `Chart.lock`, also the `jaegerDependencies` of the chart lock, first: the inventory command builds the chart and fails while its dependencies differ from that list, so the job fails and attaches no patch until they are pushed |
 
    Run `make helmfile-tools` after a tool version update: it downloads the new
    archives against the refreshed checksums and starts each tool.

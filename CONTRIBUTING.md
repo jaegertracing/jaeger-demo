@@ -218,17 +218,30 @@ found something to refresh, and it fails when a refresh command fails or a file
 other than the four below changed.
 
 1. Open the `Pin refresh patch` check of the PR. Its summary lists what the refresh
-   changed and has these commands with the run filled in. Check out the bot's
-   branch, download the patch and read it before you apply it:
+   changed and has these commands with the run and the commit it ran on filled in.
+   They check out the bot's branch, download the patch and stage it. Read it before
+   you commit it:
 
    ```bash
+   bash -euo pipefail <<'EOF'
    gh pr checkout <number>
+   if [ "$(git rev-parse HEAD)" != <commit> ]; then
+     echo "HEAD is not <commit>, the commit this patch was built on." >&2
+     exit 1
+   fi
    dir=$(mktemp -d)
    gh run download <run> --repo jaegertracing/jaeger-demo --name pin-refresh-patch --dir "$dir"
    git apply --stat "$dir/pin-refresh.patch"
    git apply --index "$dir/pin-refresh.patch"
+   EOF
    git diff --cached
    ```
+
+   A patch belongs to the commit it was built on. When Renovate updates the PR after
+   the run, the lock files it left alone still take an older patch cleanly, with the
+   previous version's checksums and changelog entry. The commands therefore apply
+   nothing unless the branch is at that commit; use the summary of the PR's latest
+   `Pin refresh` run instead.
 
    The bot allows maintainer edits, and `gh pr checkout` sets the branch up to push
    to its fork. The patch touches at most `CHANGELOG.md`,

@@ -5,6 +5,7 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import pin_refresh
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/pin-refresh.yml"
 SHA = "a" * 64
+HEAD = "c0ffee" + "0" * 34
 CHANGELOG = """# Changelog
 
 Intro.
@@ -110,7 +112,8 @@ class Checkout:
     def main(self, pr=230, today="2026-12-02"):
         out = io.StringIO()
         argv = ["--pr", str(pr)] + (["--run", str(self.workflow_run)] if self.workflow_run else [])
-        code = pin_refresh.main(argv, root=self.root, run=self.run, changed=self.changed, today=today, out=out)
+        code = pin_refresh.main(argv, root=self.root, run=self.run, changed=self.changed, today=today, out=out,
+                                head=lambda root: HEAD)
         return code, out.getvalue()
 
 
@@ -162,7 +165,8 @@ class RefreshTests(unittest.TestCase):
         checkout.workflow_run = 4242
         code, out = checkout.main()
         self.assertEqual(0, code)
-        for line in ("gh pr checkout 230\n",
+        for line in (f"It was built on commit {HEAD}, the head of the pull request",
+                     f'if [ "$(git rev-parse HEAD)" != {HEAD} ]; then\n', "gh pr checkout 230\n",
                      'gh run download 4242 --repo jaegertracing/jaeger-demo --name pin-refresh-patch --dir "$dir"\n',
                      'git apply --stat "$dir/pin-refresh.patch"\n', 'git apply --index "$dir/pin-refresh.patch"\n',
                      "Then commit with `git commit -s`"):
@@ -287,6 +291,49 @@ class RefreshTests(unittest.TestCase):
         subprocess.run(git + ["add", "CHANGELOG.md"], check=True)
         # A staged change and a new file both count. Git quotes a name with a space, which is then refused as unowned.
         self.assertEqual(['"new file.txt"', "CHANGELOG.md"], pin_refresh.changed_files(Path(self.directory)))
+        head = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertRegex(head, r"^[0-9a-f]{40}$")
+        self.assertEqual(head, pin_refresh.head_commit(Path(self.directory)))
+
+    def test_the_printed_commands_apply_the_patch_to_the_commit_it_was_built_on_only(self):
+        # Renovate can move the pull request after the run. The lock files it left alone would take the older
+        # patch cleanly, with the previous version's checksums and changelog entry.
+        repo, tools = Path(self.directory) / "repo", Path(self.directory) / "bin"
+        repo.mkdir()
+        tools.mkdir()
+        git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-C", str(repo)]
+        subprocess.run(git + ["init", "-q"], check=True)
+        (repo / "lock.json").write_text("old\n")
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "built on"], check=True)
+        built_on = pin_refresh.head_commit(repo)
+        (repo / "lock.json").write_text("refreshed\n")
+        patch = Path(self.directory) / "pin-refresh.patch"
+        patch.write_text(subprocess.run(git + ["diff", "--binary"], check=True, capture_output=True, text=True).stdout)
+        subprocess.run(git + ["checkout", "-q", "--", "lock.json"], check=True)
+        # Stands in for the GitHub CLI: the checkout leaves the branch as it is, the download copies the patch
+        # into the directory that its last argument names.
+        (tools / "gh").write_text("#!/bin/sh\nif [ \"$1\" = run ]; then\n  for last; do :; done\n"
+                                  f"  cp '{patch}' \"$last/\"\nfi\n")
+        (tools / "gh").chmod(0o755)
+        environment = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", GIT_PAGER="cat")
+
+        def staged():
+            printed = pin_refresh.APPLY.format(pr=230, run=4242, head=built_on)
+            script = printed[printed.index("```bash\n") + 8:printed.index("\n```\n")]
+            done = subprocess.run(["bash", "-c", script], cwd=repo, env=environment, capture_output=True, text=True)
+            names = subprocess.run(git + ["diff", "--cached", "--name-only"], check=True, capture_output=True, text=True)
+            return names.stdout.split(), done.stderr
+
+        (repo / "values.yaml").write_text("renovate moved on\n")
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "a later head"], check=True)
+        names, errors = staged()
+        self.assertEqual(([], f"HEAD is not {built_on}, the commit this patch was built on.\n"), (names, errors))
+        self.assertEqual("old\n", (repo / "lock.json").read_text())
+        subprocess.run(git + ["reset", "-q", "--hard", built_on], check=True)
+        names, errors = staged()
+        self.assertEqual((["lock.json"], "refreshed\n"), (names, (repo / "lock.json").read_text()), errors)
 
     def test_stale_tools_are_found_from_the_checksum_keys(self):
         tools = {"helm": tool("v4.3.2"), "helmfile": tool("v1.8.5", keys="v1.8.4"), "kubeconform": tool("v0.8.0")}
@@ -419,9 +466,9 @@ class DocumentationTests(unittest.TestCase):
             self.assertIn(f"`{path.rsplit('/', 1)[-1] if path.endswith('deploy-all.sh') else path}`", self.section, path)
 
     def test_the_documented_commands_are_the_ones_the_job_prints(self):
-        printed = pin_refresh.APPLY.format(pr="<number>", run="<run>")
+        printed = pin_refresh.APPLY.format(pr="<number>", run="<run>", head="<commit>")
         commands = printed[printed.index("```bash\n") + 8:printed.index("\n```\n")].splitlines()
-        self.assertEqual(6, len(commands))
+        self.assertEqual(12, len(commands))
         for command in commands:
             self.assertIn("   " + command + "\n", self.section, command)
 

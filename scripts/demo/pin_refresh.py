@@ -43,14 +43,22 @@ REFRESH_CHARTS = [sys.executable, "scripts/utils/update-chart-archives.py"]
 WRITE_INVENTORY = [sys.executable, "scripts/demo/helmfile_tools.py", "run", "--",
                    sys.executable, "scripts/demo/chart_objects.py", "--write"]
 APPLY = """
-Read the patch before you apply it. It was built on the head of the pull request at the time of this run:
+Read the patch before you commit it. It was built on commit {head}, the head of the pull request at the time of
+this run. The commands apply nothing when the branch is at another commit: if Renovate has updated the pull request
+since, use the summary of its latest `Pin refresh` run.
 
 ```bash
+bash -euo pipefail <<'EOF'
 gh pr checkout {pr}
+if [ "$(git rev-parse HEAD)" != {head} ]; then
+  echo "HEAD is not {head}, the commit this patch was built on." >&2
+  exit 1
+fi
 dir=$(mktemp -d)
 gh run download {run} --repo jaegertracing/jaeger-demo --name pin-refresh-patch --dir "$dir"
 git apply --stat "$dir/pin-refresh.patch"
 git apply --index "$dir/pin-refresh.patch"
+EOF
 git diff --cached
 ```
 
@@ -159,7 +167,13 @@ def changed_files(root):
     return sorted(line[3:] for line in done.stdout.splitlines())
 
 
-def main(argv=None, root=ROOT, run=execute, changed=changed_files, today=None, out=sys.stdout):
+def head_commit(root):
+    """The commit the refresh ran on. A patch built on it must not be applied to a later head of the pull request."""
+    done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def main(argv=None, root=ROOT, run=execute, changed=changed_files, today=None, out=sys.stdout, head=head_commit):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pr", required=True, type=int, help="the pull request number the changelog entry links")
     parser.add_argument("--run", type=int, help="the workflow run that uploads the patch; prints how to apply it")
@@ -195,7 +209,7 @@ def main(argv=None, root=ROOT, run=execute, changed=changed_files, today=None, o
     for note in notes:
         print("\n" + note, file=out)
     if args.run:
-        print(APPLY.format(pr=args.pr, run=args.run), file=out)
+        print(APPLY.format(pr=args.pr, run=args.run, head=head(root)), file=out)
     return 0
 
 

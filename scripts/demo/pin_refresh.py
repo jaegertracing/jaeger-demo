@@ -63,8 +63,8 @@ class Failed(Exception):
 
 
 def execute(root, command):
-    """Run one refresh command in the checkout. Its output goes to the job log."""
-    return subprocess.run(command, cwd=root, check=False).returncode
+    """Run one refresh command in the checkout. Its output goes to the job log, not into the summary on stdout."""
+    return subprocess.run(command, cwd=root, check=False, stdout=sys.stderr).returncode
 
 
 def stale_tools(tools):

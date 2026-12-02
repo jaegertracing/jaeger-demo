@@ -341,5 +341,40 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("/pin-refresh.patch", pin_refresh.APPLY)
 
 
+class DocumentationTests(unittest.TestCase):
+    """CONTRIBUTING.md describes the job, the artifact and the commands that exist."""
+
+    def setUp(self):
+        text = (ROOT / "CONTRIBUTING.md").read_text()
+        start = text.index("## Completing a Renovate update")
+        self.section = text[start:text.index("\n## ", start + 1)]
+        self.workflow = yaml.safe_load(WORKFLOW.read_text())
+
+    def test_the_procedure_names_the_job_the_artifact_and_the_files_of_the_patch(self):
+        job = self.workflow["jobs"]["patch"]
+        self.assertEqual("Pin refresh patch", job["name"])
+        self.assertIn(f"`{job['name']}` job", self.section)
+        self.assertIn("[pin-refresh.yml](.github/workflows/pin-refresh.yml)", self.section)
+        self.assertIn(f"artifact `{job['steps'][-1]['with']['name']}`", self.section)
+        self.assertIn("`python3 scripts/demo/pin_refresh.py`", self.section)
+        for name in pin_refresh.ALLOWED:
+            self.assertIn(f"`{name}`", self.section, name)
+        named = self.section[self.section.index("changes `helmfile.yaml`"):self.section.index("On the PR head")]
+        for path in self.workflow[True]["pull_request"]["paths"]:
+            self.assertIn(f"`{path.rsplit('/', 1)[-1] if path.endswith('deploy-all.sh') else path}`", named, path)
+
+    def test_the_documented_commands_are_the_ones_the_job_prints(self):
+        printed = pin_refresh.APPLY.format(pr="<number>", run="<run>")
+        commands = printed[printed.index("```bash\n") + 8:printed.index("\n```\n")].splitlines()
+        self.assertEqual(6, len(commands))
+        for command in commands:
+            self.assertIn("   " + command + "\n", self.section, command)
+
+    def test_the_table_names_each_command_the_job_runs(self):
+        python = sys.executable
+        for command in (pin_refresh.REFRESH_CHARTS, pin_refresh.WRITE_INVENTORY, pin_refresh.REFRESH_TOOL + ["<tool>"]):
+            self.assertIn("`" + " ".join("python3" if word == python else word for word in command) + "`", self.section)
+
+
 if __name__ == "__main__":
     unittest.main()

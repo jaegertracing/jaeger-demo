@@ -22,6 +22,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ## 2026-12-02
 
+### Added
+
+- The read-only `Pin refresh patch` job builds, for a Renovate chart or tool
+  version update, the refreshed chart archive lock, chart object inventory, tool
+  checksums and a changelog entry, and attaches them as a patch. A maintainer
+  reviews, commits and pushes it; the job holds no secret and cannot write
+  ([#234](https://github.com/jaegertracing/jaeger-demo/pull/234),
+  fixes [#233](https://github.com/jaegertracing/jaeger-demo/issues/233)).
+
 ### Changed
 
 - `CONTRIBUTING.md` has the procedure for completing a Renovate chart or tool

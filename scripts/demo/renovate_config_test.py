@@ -85,6 +85,18 @@ class DocumentationTests(unittest.TestCase):
         named = re.search(r"refresh <tool>` with (.*?), then", self.section).group(1)
         self.assertEqual(sorted(tools), sorted(re.findall(r"`([^`]+)`", named)))
 
+    def test_the_procedure_names_each_image_whose_tag_renovate_does_not_raise(self):
+        # "An image tag update needs only its changelog entry" is false for these: no such update arrives.
+        config = json.loads((ROOT / "renovate.json").read_text())
+        held = [(rule["matchFileNames"], name) for rule in config["packageRules"]
+                if rule.get("enabled") is False and "patch" in rule.get("matchUpdateTypes", [])
+                for name in rule.get("matchPackageNames", [])]
+        values = ["examples/oci/monitoring-values.yaml"]
+        self.assertEqual([(values, "registry.k8s.io/kubectl"), (values, "ghcr.io/jkroepke/kube-webhook-certgen")], held)
+        self.assertIn(values[0], self.section)
+        for _files, name in held:
+            self.assertIn(name.rsplit("/", 1)[1], self.section)
+
     def test_no_document_says_the_repository_sets_a_daily_renovate_check(self):
         for name in ("CONTRIBUTING.md", "scripts/demo/README.md", "docs/releases.md", "README.md"):
             text = " ".join((ROOT / name).read_text().split())

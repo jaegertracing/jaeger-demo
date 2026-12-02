@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
       - name: trace-generator
-        image: docker.io/library/python:3.15.1@sha256:dc005c4de6908d750269a5ee683da95b4cfb5bf419f69b8e95d98d9e44bb2841
+        image: docker.io/library/python:3.15.2@sha256:e4bc83a3314d078d651f06c8440e9a03ba892ee2f6577437f174abd8731fb343
         command:
           - /bin/sh
           - -c

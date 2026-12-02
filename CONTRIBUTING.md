@@ -180,16 +180,16 @@ by automation.
 
 ## Completing a Renovate update
 
-Renovate runs as the Mend-hosted app. `renovate.json` restricts no update to a
-schedule: the repository default and the rule for the hosted demo paths are both
-`at any time`, so every run of the app can raise an update. Mend starts those runs,
-not this repository. Its
+Renovate runs as Mend's hosted app, through the organization's `forking-renovate`
+installation, which works from the bot's own fork. `renovate.json` restricts no
+update to a schedule: the repository default and the rule for the hosted demo paths
+are both `at any time`, so every run of the app can raise an update. Mend starts
+those runs, not this repository. Its
 [plan table](https://docs.renovatebot.com/mend-hosted/overview/#resources-and-scheduling)
-lists a run at least every four hours for an active repository, and that is what
-makes the check daily or better. The
-[job log](https://developer.mend.io/github/jaegertracing/jaeger-demo) shows the runs
-that happened. A release is proposed once it is seven days old, and nothing is
-automerged.
+lists a run every four hours for an active repository on the community plans, and
+that is what makes the check daily or better. Each Renovate PR links the job log of
+the runs that happened. A release is proposed once it is seven days old, a fix for
+a vulnerability alert at once, and nothing is automerged.
 
 An image tag, digest or requirements update needs only its changelog entry. A chart
 or tool version update also leaves a
@@ -217,12 +217,27 @@ any case.
    | The PR changes | Run | Commit |
    | --- | --- | --- |
    | A chart version in `helmfile.yaml` and its `deploy-all.sh` | `python3 scripts/utils/update-chart-archives.py`, then `python3 scripts/demo/helmfile_tools.py run -- python3 scripts/demo/chart_objects.py --write` | `scripts/demo/chart-archives.lock.json` and `ops/rbac/chart-objects.json` |
-   | A tool version in `scripts/demo/helmfile-tools.lock.json` | `python3 scripts/demo/helmfile_tools.py refresh <tool>` with `helm`, `helmfile`, `helm-diff` or `kubeconform`, then `make helmfile-tools` | The lock, and each literal that `scripts/demo/version_literals_test.py` lists |
-   | The Jaeger chart commit in `scripts/demo/jaeger-chart.sh` | The `chart_objects.py --write` command above | `ops/rbac/chart-objects.json`, and by hand the `jaegerDependencies` of the chart lock when the commit changes the chart's `Chart.lock` |
+   | A tool version in `scripts/demo/helmfile-tools.lock.json` | `python3 scripts/demo/helmfile_tools.py refresh <tool>` with `helm`, `helmfile`, `helm-diff` or `kubeconform`, then `make helmfile-tools` | The lock. For Helm, also each literal that `scripts/demo/version_literals_test.py` lists. For helm-diff, also the release named in `scripts/demo/deployer_access.py`, once its requests are read again; `scripts/demo/deployer_access_test.py` fails until then |
+   | The Jaeger chart commit in `scripts/demo/jaeger-chart.sh` | The same `chart_objects.py` command with `--check`, and `--write` only when it lists objects | `ops/rbac/chart-objects.json` when it changed, and by hand the `jaegerDependencies` of the chart lock when the commit changes the chart's `Chart.lock` |
 
    New records in `ops/rbac/chart-objects.json` mean the chart added or renamed
-   objects. The deployer role may then need a change that an administrator applies
-   before the merge ([changing the role](docs/deployer-access.md#changing-the-role)).
+   objects. `--write` removes no record and exits non-zero when the CRD names
+   changed; the chart objects entry of
+   [dependency pins with a second location](#dependency-pins-with-a-second-location)
+   has the rest. If the deployer role has to change, change `ops/rbac/deployer.yaml`
+   in the PR until `scripts/demo/deployer_access_test.py` passes. An administrator
+   applies it after the merge and before the next scheduled run
+   ([changing the role](docs/deployer-access.md#changing-the-role)).
+
+   No test covers prose. Search for the old version and correct each place that
+   describes the current pin, such as the toolchain versions in `docs/releases.md`,
+   the values URL at the top of `examples/otel-demo/otel-demo-values.yaml` and the
+   object counts in this file. Leave the changelog and the dated records in
+   `docs/MIGRATION.md` as they are:
+
+   ```bash
+   git grep -nF '<old version>'
+   ```
 
 3. Add the [changelog](#changelog) entry to `CHANGELOG.md`: under `Changed`, the
    old and the new version, what the next deployment replaces, and the PR link.
@@ -243,9 +258,9 @@ any case.
 
 6. Get a review from another maintainer. Branch protection on `main` requires an
    approval from someone other than the last pusher, so the maintainer who pushed
-   cannot approve the PR. Without a second code owner, an administrator merges it
-   under the review bypass; the required checks still apply. Read the rule with
-   `gh api repos/jaegertracing/jaeger-demo/branches/main/protection`.
+   cannot approve the PR. Without a second code owner, a maintainer on the rule's
+   review bypass list merges it; the required checks still apply. Read the rule
+   with `gh api repos/jaegertracing/jaeger-demo/branches/main/protection`.
 
 7. Squash-merge under a subject in the repository's form. Renovate's titles are not
    capitalized after the prefix, so set it, for example

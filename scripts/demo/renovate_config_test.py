@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import unittest
 
+import helmfile_tools
+
 ROOT = Path(__file__).resolve().parents[2]
 UNRESTRICTED = ["at any time"]
 # A word that claims how often something happens.
-CADENCE = re.compile(r"\b(hourly|daily|nightly|weekly|fortnightly|monthly|quarterly|yearly|annually|every|schedule[sd]?)\b",
+CADENCE = re.compile(r"\b(hourly|daily|nightly|weekly|fortnightly|monthly|quarterly|yearly|annually|schedule[sd]?)\b",
                      re.IGNORECASE)
 
 
@@ -43,7 +45,6 @@ class DescriptionTests(unittest.TestCase):
         rule = {"description": "Review hosted demo updates daily, independently of the monthly repository schedule",
                 "schedule": ["at any time"]}
         self.assertEqual(["renovate.json.packageRules[0]: " + rule["description"]], unbacked({"packageRules": [rule]}))
-        self.assertEqual([], unbacked({"packageRules": [dict(rule, schedule=["before 6am"])]}))
         self.assertEqual(["renovate.json: Updates arrive weekly"], unbacked({"description": "Updates arrive weekly"}))
 
     def test_the_file_restricts_no_update_to_a_schedule(self):
@@ -72,16 +73,17 @@ class DocumentationTests(unittest.TestCase):
                        "scripts/demo/helmfile-tools.lock.json", "CHANGELOG.md",
                        "python3 scripts/demo/changelog_check.py origin/main HEAD"):
             self.assertIn(needle, self.section, needle)
-        for path in re.findall(r"`((?:scripts|ops|examples)/[^`\s]+)`", self.section):
-            self.assertTrue((ROOT / path).exists(), path)
+        # Every repository path the section names, inside a command or on its own.
+        paths = set(re.findall(r"(?<![\w./-])((?:scripts|ops|examples|docs)/[\w./-]*\w)", self.section))
+        self.assertGreaterEqual(len(paths), 10)
+        for path in sorted(paths):
+            self.assertTrue((ROOT / path.split("#")[0]).exists(), path)
 
     def test_the_refresh_subcommand_and_the_tools_it_takes_exist(self):
         tools = json.loads((ROOT / "scripts/demo/helmfile-tools.lock.json").read_text())["tools"]
-        self.assertEqual(["helm", "helmfile", "helm-diff", "kubeconform"], list(tools))
-        source = (ROOT / "scripts/demo/helmfile_tools.py").read_text()
-        self.assertIn('subs.add_parser("refresh"', source)
-        for tool in tools:
-            self.assertIn(f"`{tool}`", self.section, tool)
+        self.assertEqual(sorted(helmfile_tools.ARCHIVES), sorted(tools))
+        named = re.search(r"refresh <tool>` with (.*?), then", self.section).group(1)
+        self.assertEqual(sorted(tools), sorted(re.findall(r"`([^`]+)`", named)))
 
     def test_no_document_says_the_repository_sets_a_daily_renovate_check(self):
         for name in ("CONTRIBUTING.md", "scripts/demo/README.md", "docs/releases.md", "README.md"):

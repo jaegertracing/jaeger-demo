@@ -141,7 +141,8 @@ curl -s -b "$jar" 'https://opensearch.demo.jaegertracing.io/api/workspaces/obser
 ```
 - A visitor cannot write. With the same cookie jar, this attempt to save an
   object must print `403`. `stack_health.py --stack otel` makes the same attempt
-  after every deployment and in the 30-minute smoke check.
+  after every Helmfile deployment and in the 30-minute smoke check. A deployment
+  with the scripts does not make it; run the command below after one.
 ```bash path=null start=null
 curl -s -o /dev/null -w '%{http_code}\n' -b "$jar" -X POST -H 'osd-xsrf: true' -H 'Content-Type: application/json' \
   -d '{"attributes":{"title":"read-only-check"}}' \

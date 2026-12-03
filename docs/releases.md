@@ -730,9 +730,11 @@ That is a recorded exception to the execution contract
   and refuses the run while one is absent, naming it. A Pod that references a
   missing Secret cannot start, and both the OpenSearch StatefulSet and Jaeger's
   Deployment stop the running Pod before they start the replacement.
-- **What a deployment verifies.** After the OTel releases, the public check
-  signs in to Dashboards as a visitor and attempts one saved-object write, which
-  OpenSearch must refuse with 403. The 30-minute smoke check does the same.
+- **What a deployment verifies.** After the OTel releases, a Helmfile apply's
+  public check signs in to Dashboards as a visitor and attempts one saved-object
+  write, which OpenSearch must refuse with 403. The 30-minute smoke check does the
+  same. A scripts-engine run checks the public Jaeger routes only and does not
+  make that attempt, so its success does not show that a visitor cannot write.
 - **The Jaeger configuration gate.** The gate accepts one reference,
   `ES_PASSWORD` from the `jaeger` Secret and key in the OTel stack, and gives the
   binary a fixed placeholder, because validation only has to resolve the name. A

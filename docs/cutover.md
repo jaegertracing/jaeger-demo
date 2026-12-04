@@ -95,16 +95,20 @@ implicit kubectl and Helm namespace must be `default`. It requires every target
 chart object, generator, supplemental Service/Ingress and the shared
 `default/jaeger-demo-deployment-revisions` ConfigMap to exist and be readable.
 A denied read is a failure, not evidence that an object is absent. OCI refuses its
-ordinary uninstall/reinstall fallback; OTel repeats the check before HotROD
-replacement. Both handover Helm commands omit `--install`, and OTel also omits
+ordinary uninstall/reinstall fallback; OTel repeats the check before it reads
+HotROD's Helm ownership. Both handover Helm commands omit `--install`, and OTel also omits
 `--create-namespace`. OTel ingress apply and certificate-read errors fail the run.
 
 These guards do not compare full live manifests or authorize a new resource set.
 Before dispatch, compare captured current, desired and rollback object sets, chart
 hooks, exact image references and prior release revisions in the frozen record.
-The only accepted application-object deletion/recreation is OTel's
-`jaeger/jaeger-hotrod` Deployment. Missing objects, new hooks, unexplained revision
-changes or failed/pending releases require a separate repair and fresh verification.
+No application object is deleted and recreated. The OTel script requires the
+`jaeger/jaeger-hotrod` Deployment to belong to Helm release `jaeger/jaeger` and
+upgrades it in place; until
+[#201](https://github.com/jaegertracing/jaeger-demo/issues/201) a manual run
+deleted it first. Missing objects,
+new hooks, unexplained revision changes or failed/pending releases require a
+separate repair and fresh verification.
 Drain old writers first and keep the new workflow serialized. Verify cluster
 identity, expected certificates and public TLS independently; readable certificate
 summaries alone do not prove TLS health.
@@ -114,7 +118,6 @@ Check effective access using the actual new CI principal before its first write:
 | Capability | Initial handover requirement |
 | --- | --- |
 | Existing chart and supplemental objects | Named `get,patch`; chart/watcher workload reads include `list,watch` and dependent status resources |
-| OTel HotROD replacement | Named Deployment `delete` plus Deployment `create` in `jaeger`; native RBAC cannot name-limit top-level create |
 | Helm storage in `default` and `jaeger` | Secret `get,list,create`; `update,delete` restricted to individually listed retained Jaeger revisions and the next upgrade/rollback revisions |
 | OTel diagnostics and TLS summaries | Service list in `kube-system`, relevant Namespace reads and Certificate list in `jaeger`, `opensearch`, `otel-demo` |
 | Excluded mutations | Other application deletes/updates, OpenSearch Pod deletion, exec/port-forward, namespaces, storage, RBAC, CRDs/webhooks and AI ingress |
@@ -128,7 +131,6 @@ rollback and history pruning in the permission rehearsal. For example:
 ```bash
 # Expected yes under the apply principal:
 kubectl auth can-i patch deployments.apps/jaeger --namespace default
-kubectl auth can-i delete deployments.apps/jaeger-hotrod --namespace jaeger
 kubectl auth can-i create deployments.apps --namespace jaeger
 kubectl auth can-i list services --namespace kube-system
 # Expected no:
@@ -221,10 +223,11 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    public-behavior checks still cover the existing six-release installation.
    The Jaeger-only scope does not invoke the OpenSearch upgrade path.
 6. Verify actual changes and all health checks in [releases.md](releases.md). The
-   extracted scripts retain unconditional generator restarts and OTel HotROD
-   Deployment replacement; review those expected effects rather than claiming this
-   script handover preserves all pod or Deployment identities. Unchanged identity
-   and pod-template adoption tests belong to [Helmfile adoption](#helmfile-adoption).
+   extracted scripts retain unconditional generator restarts; review that expected
+   effect rather than claiming this script handover preserves all pod identities.
+   The OTel script checks HotROD's Helm ownership and no longer replaces its
+   Deployment. Unchanged identity and pod-template adoption tests belong to
+   [Helmfile adoption](#helmfile-adoption).
 7. Keep the daily script schedule disabled after the two manual runs. Their success
    verifies only the selected Jaeger components, not the schedule's selection or
    permissions. Obtain the separate scope/access decision described below before

@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[4]
 # The state derived by scripts/demo/chart_archives.py state: lock-verified local chart archives.
 STATE = ROOT / ".helmfile-locked.yaml"
 TARGET = ["--kube-version", "1.37.0", "--include-crds"]
+# Both hosted demos deploy this one Jaeger UI configuration.
+UI_CONFIG = "examples/shared/ui-config.json"
 # Exercise digit-only tags, independent pins, tag-only adoption and digest promotion.
 IMAGES = {
     "oci": {
@@ -66,7 +68,7 @@ def legacy_jaeger(stack, root=ROOT):
         for key, value in IMAGES[stack][name].items():
             overrides.append(f"{field}.image.{key}={value}")
     flags = ["-f", directory / "jaeger-values.yaml", "--set-file", f"userconfig={directory / config}",
-             "--set-file", f"uiconfig={oci / 'ui-config.json'}"]
+             "--set-file", f"uiconfig={root / UI_CONFIG}"]
     for override in overrides:
         flags.extend(["--set", override])
     return flags
@@ -133,6 +135,12 @@ def compare(namespace, name, chart, flags, fixture):
         raise ValueError(f"{namespace}/{name} render differs at {differences}")
     if name == "jaeger":
         stack = "oci" if namespace == "default" else "otel"
+        # Each engine's render of each stack carries the shared file byte for byte, so the two
+        # stacks cannot drift apart.
+        for label, render in (("scripts", expected), ("Helmfile", actual)):
+            data = [obj["data"] for (_, kind, _, key), obj in render.items() if (kind, key) == ("ConfigMap", "ui-config")]
+            if data != [{"ui-config.json": (ROOT / UI_CONFIG).read_text()}]:
+                raise ValueError(f"The {label} render of {namespace}/jaeger does not carry {UI_CONFIG}")
         for component, deploy in [("jaeger", "jaeger"), ("hotrod", "jaeger-hotrod")]:
             img = IMAGES[stack][component]
             containers = actual[("apps/v1", "Deployment", "", deploy)]["spec"]["template"]["spec"]["containers"]

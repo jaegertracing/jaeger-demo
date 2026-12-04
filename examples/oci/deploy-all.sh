@@ -181,7 +181,7 @@ if deploy_jaeger; then
       --set hotrod.image.tag="${LOCAL_IMAGE_TAG}"  \
       --set hotrod.image.pullPolicy="Never" \
       --set-file userconfig="./config.yaml" \
-      --set-file uiconfig="./ui-config.json" \
+      --set-file uiconfig="../shared/ui-config.json" \
       -f ./jaeger-values.yaml
   else
     image_args=(
@@ -206,7 +206,7 @@ if deploy_jaeger; then
       --set storage.type=memory \
       "${image_args[@]}" \
       --set-file userconfig="./config.yaml" \
-      --set-file uiconfig="./ui-config.json" \
+      --set-file uiconfig="../shared/ui-config.json" \
       -f ./jaeger-values.yaml
   fi
 
@@ -291,7 +291,7 @@ echo "📈 Prometheus: http://localhost:9090"
 echo "📊 Grafana: http://localhost:9091"
 echo "🚕 HotROD: http://localhost:8080"
 echo ""
-echo "📝 Note: To apply config.yaml or ui-config.json changes on a local cluster, re-run this script in upgrade mode,"
+echo "📝 Note: To apply config.yaml or ../shared/ui-config.json changes on a local cluster, re-run this script in upgrade mode,"
 echo "then restart Jaeger if the image tag did not change:"
 echo "    ./deploy-all.sh upgrade"
 echo "    kubectl rollout restart deployment/jaeger"

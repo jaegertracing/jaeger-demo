@@ -102,7 +102,7 @@ def companion_releases(env):
     """Return {namespace: status} for each release namespace whose demo-resources release Helm holds.
 
     A companion release owns the supplemental ingresses, Services and trace generators of its
-    namespace. The stack scripts `kubectl apply` those objects and restart the generators, so
+    namespace. The stack scripts `kubectl apply` those objects, so
     they must not run while one exists in any status. Each namespace is listed on its own, which
     is all the deployer role allows. A listing can omit a release, so a companion it omits is
     read by name, and only Helm's own "not found" counts as absent. Any other failed read raises.

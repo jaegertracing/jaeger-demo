@@ -2,10 +2,15 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Render inputs for the supplemental chart from the original deploy script sources."""
+"""Render inputs for the supplemental chart from the original deploy script sources.
 
+Run with `checksums` to print the value each generator Deployment commits in its pod template.
+"""
+
+import hashlib
 import json
 from pathlib import Path
+import sys
 
 import yaml
 
@@ -21,6 +26,20 @@ GENERATORS = {
     "default": ("oci/load-generator/generate_traces.py", "oci/load-generator/requirements.txt"),
     "jaeger": ("otel-demo/generate_traces.py", "otel-demo/load-generator/requirements.txt"),
 }
+# Each generator reads its script from the trace-script ConfigMap, which rolls no Pod when it
+# changes. The Deployment therefore commits the SHA-256 of that ConfigMap's data in its pod
+# template: a changed script is a changed template, and nothing else restarts the generator.
+CHECKSUM = "checksum/trace-script"
+
+
+def generator_data(namespace, root=ROOT):
+    # kubectl create configmap --from-file uses the basename and the full file.
+    return {Path(path).name: (root / "examples" / path).read_bytes().decode("utf-8") for path in GENERATORS[namespace]}
+
+
+def script_checksum(namespace, root=ROOT):
+    data = json.dumps(generator_data(namespace, root), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def source_values(root=ROOT):
@@ -31,12 +50,15 @@ def source_values(root=ROOT):
         for path in paths:
             objects.extend(yaml.safe_load_all((examples / path).read_text()))
         if namespace in GENERATORS:
-            # kubectl create configmap --from-file uses the basename and the full file.
-            data = {Path(path).name: (examples / path).read_bytes().decode("utf-8") for path in GENERATORS[namespace]}
-            objects.append({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "trace-script"}, "data": data})
+            objects.append({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "trace-script"},
+                            "data": generator_data(namespace, root)})
         companions[namespace] = {"objects": objects}
     return {"companions": companions}
 
 
 if __name__ == "__main__":
-    print(json.dumps(source_values(), indent=2))
+    if sys.argv[1:] == ["checksums"]:
+        for generator in GENERATORS:
+            print(f"{generator} {CHECKSUM}: {script_checksum(generator)}")
+    else:
+        print(json.dumps(source_values(), indent=2))

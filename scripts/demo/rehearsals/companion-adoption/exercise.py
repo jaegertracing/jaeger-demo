@@ -60,7 +60,8 @@ def exercise(cfg, context):
     # The committed deployer roles, bound to a rehearsal user. They need all four namespaces.
     kube(["apply", "-f", str(deployer_access.ROLES)])
     kube(["apply", "-f", "-"], json.dumps(deployer_access.bindings(DEPLOYER_USER)))
-    # The old scripts restart these deployments after applying their manifests.
+    # Until #203 the scripts restarted these deployments after applying their manifests, so the
+    # live objects carry the kubectl restart annotation.
     for ns in ("default", "jaeger"):
         kube(["-n", ns, "rollout", "restart", "deployment/trace-generator"])
 

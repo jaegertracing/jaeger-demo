@@ -22,6 +22,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ## 2026-12-04
 
+### Changed
+
+- `docs/MIGRATION.md` records the two rollouts for the OpenSearch credentials and
+  the read-only Dashboards, of December 3 and 4, with the limits of that evidence
+  and what is still open
+  ([#240](https://github.com/jaegertracing/jaeger-demo/pull/240),
+  refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 ### Security
 
 - The public OpenSearch Dashboards is read-only for visitors. The OpenSearch

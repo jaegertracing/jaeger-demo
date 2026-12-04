@@ -20,20 +20,7 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
-## 2026-12-03
-
-### Changed
-
-- `docs/MIGRATION.md` collects the phase 7 evidence for each item of the final
-  acceptance checklist in one acceptance packet, with the exceptions left for the
-  maintainer to decide
-  ([#238](https://github.com/jaegertracing/jaeger-demo/pull/238),
-  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
-- `docs/MIGRATION.md` records the 24-hour observation window of phase 7, from the
-  end of the December 1 scheduled run to December 2, and the scheduled runs of
-  December 2 and 3
-  ([#237](https://github.com/jaegertracing/jaeger-demo/pull/237),
-  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+## 2026-12-04
 
 ### Security
 
@@ -52,6 +39,24 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220))
   ([#217](https://github.com/jaegertracing/jaeger-demo/pull/217),
   refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
+## 2026-12-03
+
+### Changed
+
+- `docs/MIGRATION.md` collects the phase 7 evidence for each item of the final
+  acceptance checklist in one acceptance packet, with the exceptions left for the
+  maintainer to decide
+  ([#238](https://github.com/jaegertracing/jaeger-demo/pull/238),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+- `docs/MIGRATION.md` records the 24-hour observation window of phase 7, from the
+  end of the December 1 scheduled run to December 2, and the scheduled runs of
+  December 2 and 3
+  ([#237](https://github.com/jaegertracing/jaeger-demo/pull/237),
+  refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
+
+### Security
+
 - Jaeger and its index cleaner in the OTel demo now present credentials to
   OpenSearch as the user `jaeger`, from the Secret
   `jaeger/jaeger-opensearch-credentials`. A cluster administrator creates it once

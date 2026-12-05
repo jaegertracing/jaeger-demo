@@ -37,7 +37,7 @@ watch by name.
 | `default`, `jaeger`, `opensearch`, `otel-demo` | Create, read, patch and delete the kinds the charts render there. Read, create, update and delete Secrets. Read Pods and ReplicaSets. | `helm upgrade --wait`, `kubectl apply`, rollout checks, the [Helmfile path](#helmfile-path), the release reads of `deploy.py` before the scripts engine writes |
 | `default` | Roles and RoleBindings, monitoring custom resources, hook Jobs | `default/prometheus` and its hooks |
 | `jaeger` | `pods/portforward` | `verify_trace.py` writes and reads one trace |
-| `opensearch` | `pods/exec` on `opensearch-cluster-single-0`, read the data PersistentVolumeClaim | `verify_trace.py` version check, `deploy.py` binding check, `opensearch_reset.py` |
+| `opensearch` | `pods/exec` on `opensearch-cluster-single-0`, read the data PersistentVolumeClaim | `verify_trace.py` version check, `deploy.py` binding check, `opensearch_reset.py`. Their requests reach the engine as the `demo-operator` user, from a credentials file mounted in that container |
 | `jaeger`, `opensearch`, `otel-demo` | Read Pod logs, endpoints, events and Certificates | Certificate readiness and failure diagnostics in `examples/otel-demo/deploy-all.sh` |
 | `kube-system` | Get, patch and delete five named Services, list Services | Monitoring scrape Services, `kubectl cluster-info` |
 | Cluster | Get, patch and delete seven named ClusterRoles (with `bind` and `escalate`) and seven named ClusterRoleBindings. Create a ClusterRole or ClusterRoleBinding of any name. Get, patch and delete the two named admission webhook configurations. Three namespace lookups. | Monitoring and OTel demo chart RBAC, monitoring hooks |
@@ -83,8 +83,16 @@ It is access the role already grants: no rule changes.
 | `helm list -n <namespace> --max 0 -o json` | `release_phases.list_args` | both | list | Helm lists a namespace's release records by label, one namespace at a time |
 | `helm history <release> -n <namespace> --max 1 -o json` | the `read_status` callback of `release_phases.selected_statuses` | both | list | Reads one release's records when the listing omits it |
 | `helm diff upgrade --allow-unreleased=false --suppress-secrets` | `helmfile apply`, helm-diff 3.15.15 | both | list, get | Reads the stored manifest and hooks; its render runs the charts' `lookup` of a Secret |
-| `helmfile apply` or `sync` with `--install=false --reset-values` (Helm's default `--server-side=auto`) | the `reconcile` callback of `release_phases.run` | both | list, get, create, update, delete | Writes the new revision, marks the previous one superseded, reads a revision by name to roll back on failure, and deletes revisions beyond `historyMax` (10) |
+| `helmfile apply` or `sync` with `--install=false --reset-values` (Helm's default `--server-side=auto`; a companion release adds `--server-side=true --force-conflicts`) | the `reconcile` callback of `release_phases.run` | both | list, get, create, update, delete | Writes the new revision, marks the previous one superseded, reads a revision by name to roll back on failure, and deletes revisions beyond `historyMax` (10) |
 | `helm install demo-resources` with `--server-side=true --wait=legacy --create-namespace=false` | `release_phases.install_args` | manual | list, create, update | Checks that the name is unused, writes revision 1 and records its status |
+
+Before its first write, an apply also reads six Secrets by name, five in
+`opensearch` and one in `jaeger`: `kubectl get secret <name> -n <namespace>` with
+a template that prints the names of the keys that hold a value, and nothing else
+(`helmfile_deploy.required_secrets`, [OpenSearch credentials](releases.md#opensearch-credentials)).
+The module lists them as named `get` requests for both identities
+(`NAMED_SECRET_READS`), and the rule above already allows them. The engine does
+not read `opensearch-security-admin`, which no Pod references.
 
 What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.15:
 
@@ -100,8 +108,9 @@ What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.15:
   with a refusal; the `deployer-access` CI job runs `helmfile diff` on the
   monitoring release as the scheduled identity
   ([tested against a real API server](#tested-against-a-real-api-server)).
-- **Apply method.** Neither `helmfile.yaml` nor the Helmfile path passes
-  `--server-side` to an upgrade, so Helm 4.3.2 uses its default `auto`: each
+- **Apply method.** For the six application releases neither `helmfile.yaml` nor
+  the Helmfile path passes `--server-side` to an upgrade, so Helm 4.3.2 uses its
+  default `auto`: each
   release keeps the apply method its last revision was stored with, and the
   releases the scripts upgraded may hold either. Both read the live object first.
   Client-side apply then changes an existing object with a strategic merge or merge
@@ -110,7 +119,10 @@ What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.15:
   object, also as `create`. `APPLY_METHODS` in `deployer_access.py` records this,
   and the object verbs cover both methods: get and patch on every object, and
   create in the release namespaces. Only the first companion install passes
-  `--server-side=true`, from `install_args()`. Helm writes its release records with
+  `--server-side=true`, from `install_args()`. A companion upgrade passes
+  `--server-side=true --force-conflicts` ([#222](https://github.com/jaegertracing/jaeger-demo/issues/222)): that is the same apply patch with
+  its `force` parameter set, and it needs no further verb. It names the apply
+  method because Helm rejects `--force-conflicts` with client-side apply. Helm writes its release records with
   plain create, update and delete; it never patches them.
 - **First companion install.** Besides the records, Helm reads each object it
   would create, to refuse one that exists without this release's ownership, then
@@ -154,7 +166,11 @@ against someone who controls the identity:
   Secrets cluster-wide. `default` admits the privileged node exporter, so a
   changed DaemonSet there runs as root on every node.
 - **Secrets.** It reads and replaces every Secret in the four release namespaces,
-  including TLS keys and Helm release records. A rule cannot select release records
+  including TLS keys, Helm release records and the OpenSearch accounts'
+  passwords, `security-admin` among them
+  ([OpenSearch credentials](releases.md#opensearch-credentials)). The OpenSearch
+  roles therefore do not limit a deployment identity; they limit visitors of the
+  public Dashboards and each in-cluster client. A rule cannot select release records
   by name prefix. A replaced release record changes what a later rollback installs.
 - **Namespaced RBAC.** In `default` it creates and changes Roles and RoleBindings
   with any subject. In `opensearch` it creates and changes RoleBindings.
@@ -478,6 +494,115 @@ there too. Neither job proves the
 production cluster: it shows nothing about the bindings an administrator
 applied, OCI IAM policies, or group grants outside Kubernetes. The production
 check above still applies.
+
+## Rotating or revoking a credential
+
+Names only belong here. No value, OCID or key fingerprint goes into the
+repository, an issue, a pull request or a log. An agent does not handle these
+values: the administrator who owns the identity performs every step that touches
+one.
+
+| Credential | Stored as | Used by |
+| --- | --- | --- |
+| The manual identity's OCI API signing key | Environment `demo-apply`: `OCI_CLI_USER`, `OCI_CLI_TENANCY`, `OCI_CLI_FINGERPRINT`, `OCI_CLI_KEY_CONTENT`, `OCI_CLI_REGION`, `OKE_CLUSTER_OCID` | Manual runs of the three writer workflows |
+| The scheduled identity's OCI API signing key | Environment `demo-scheduled`: the same six names | The scheduled deploy run |
+| The Slack webhook of the workflows | Repository secret `SLACK_WEBHOOK_URL` | `ci-deploy-demo.yml`, `demo-run-observer.yml`, `demo-smoke.yml` |
+| The Slack webhook of Alertmanager | Secret `default/alertmanager-slack-webhook`, key `url`, created by an administrator ([OpenSearch disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts)) | The OpenSearch disk alerts |
+| The OpenSearch passwords of the internal users `jaeger`, `kibanaserver`, `workspace-bootstrap`, `demo-operator` and `security-admin`, their hashes and the transport certificates | Seven Secrets in `jaeger` and `opensearch`, created by an administrator with `scripts/demo/opensearch_security.py bootstrap` and replaced with `rotate` ([OpenSearch credentials](releases.md#opensearch-credentials), [replacing the credentials](releases.md#replacing-the-credentials)) | Jaeger and its index cleaner, the Dashboards server and its sidecar, the operator scripts, an administrator |
+
+The role bindings name each identity's OCI user, not its key. Replacing a key
+therefore changes nothing in the cluster, and `check` is not affected.
+
+**Rotate an OCI API signing key.**
+
+1. Confirm that no writer workflow is queued or running. For the scheduled
+   identity, stay clear of the 13:00 UTC run or set `DEMO_SCHEDULE_ENABLED` to
+   `false` first.
+2. Add a second API signing key to the identity's OCI user. A user can hold more
+   than one
+   ([OCI credentials](https://docs.oracle.com/en-us/iaas/Content/Identity/Tasks/managingcredentials.htm)),
+   so the old key keeps working until step 5.
+3. Set `OCI_CLI_KEY_CONTENT` and `OCI_CLI_FINGERPRINT` in that identity's
+   environment to the new key, for example with
+   `gh secret set <name> --env <environment> --repo jaegertracing/jaeger-demo`,
+   which reads the value from standard input. Never pass a value as an argument.
+   The other four secrets do not change.
+4. Prove the new key before removing the old one. For the manual identity,
+   dispatch **Reset OTel Demo OpenSearch Trace Data** with `operation=list`,
+   which changes nothing, and require **Verify the deployment identity's
+   access** to pass. For the scheduled identity only a scheduled run uses the
+   environment. If step 1 paused the schedule, set `DEMO_SCHEDULE_ENABLED` back
+   to `true` now, after the usual check of what the next run will deploy
+   ([merging a change](releases.md#merging-a-change)): a paused schedule skips
+   the run and proves nothing. The proof is that step passing in the next
+   scheduled run.
+5. Only after that proof, delete the old key from the OCI user. Record the date
+   in the private release record.
+
+**Revoke a key that may be exposed.** This is an incident, whichever identity
+the key belongs to: the role is not a boundary against someone who holds an
+identity ([what a holder can reach](#what-a-holder-can-reach)), so a passing
+access check afterwards does not show that nothing was added to the cluster.
+
+1. Delete the key from the OCI user. That takes effect without any change to
+   GitHub or the cluster, and every later run of that identity fails at its
+   first authenticated call to the cluster.
+2. Stop the routine writers for both identities: set `DEMO_SCHEDULE_ENABLED` to
+   `false` and dispatch nothing.
+3. Have an administrator review the whole cluster, not only the four release
+   namespaces, because what a holder can reach is cluster-wide: ClusterRoles
+   and ClusterRoleBindings, the admission webhook configurations, Roles and
+   RoleBindings, workloads and service accounts in every namespace (the
+   `default` DaemonSets run as root on every node), Secrets and Helm release
+   records, and the Services and Ingresses with their certificates. Compare
+   them with the Helm history of the ten releases, the workflow runs since the
+   exposure and the render at `main`
+   ([live drift report](helmfile-applications.md#live-drift-report)); the drift
+   report covers only rendered objects, so an added object needs the wider
+   listing. Remove any access or object that no reviewed change explains before
+   recovery continues. Escalate as
+   [incidents and escalation](cutover.md#incidents-and-escalation) says.
+4. Replace the key with steps 2 and 3 of the rotation, as part of the approved
+   recovery.
+5. Resume automation only on the evidence that
+   [incidents and escalation](cutover.md#incidents-and-escalation) requires
+   before it resumes. The replacement key is proven by the first run after
+   that, not before.
+
+**Remove the scheduled identity.** In this order, so that no running apply loses
+its access part way through a release:
+
+1. Set `DEMO_SCHEDULE_ENABLED` to `false`, and let every queued or running
+   scheduled run finish.
+2. Apply the bindings again for the manual user alone
+   ([apply and bind](#apply-and-bind)), which removes the scheduled user from
+   the six deployer bindings.
+3. Delete the user's API keys.
+4. Require `0 difference(s)` from `check --identity manual`.
+
+`bindings` always names a manual user, so replacing that one means binding its
+successor in the same command.
+
+**Rotate a Slack webhook.** Create the new webhook in the Slack app and set
+`SLACK_WEBHOOK_URL`. The command that first created
+`default/alertmanager-slack-webhook` fails with `AlreadyExists` on an existing
+Secret, so an administrator replaces its `url` key in place, reading the value
+without echo and passing it on standard input:
+
+```bash
+read -rs SLACK_WEBHOOK_URL
+```
+
+```bash
+printf '%s' "$SLACK_WEBHOOK_URL" | kubectl -n default create secret generic alertmanager-slack-webhook --from-file=url=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - && unset SLACK_WEBHOOK_URL
+```
+
+Kubernetes refreshes the mounted file, so Alertmanager needs no restart. Before
+revoking the old webhook in Slack, prove both paths through the new one: a
+workflow notification (the next smoke-check state change, or a failed run), and
+an Alertmanager test alert labelled `notify: slack` that arrives in
+`#jaeger-operations`. Revoking first would silence the disk alerts if the
+replacement did not take.
 
 ## Changing the role
 

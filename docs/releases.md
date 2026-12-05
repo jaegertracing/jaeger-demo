@@ -3,7 +3,7 @@
 
 # Hosted-demo releases
 
-For the Helmfile candidate, run `make validate` before submitting a configuration change. It compares the six application releases to the script-era inputs and checks both application and supplemental resources against the target Kubernetes and chart schemas. The dependency check pairs script and Helmfile chart updates during the transition. Production continues to run the extracted workflow until operator acceptance. [Application validation](helmfile-applications.md) · [Adoption rehearsal](helmfile-companions.md)
+Run `make validate` before submitting a configuration change. It compares the six Helmfile application releases to the script-era inputs and checks both application and supplemental resources against the target Kubernetes and chart schemas. The dependency check pairs script and Helmfile chart updates while both engines exist. Which engine deploys is set by [the engine switch](#the-engine-switch); the [migration plan](MIGRATION.md) records which one production runs. [Application validation](helmfile-applications.md) · [Adoption rehearsal](helmfile-companions.md)
 
 A deployment release is a configuration commit plus the chart and tool versions,
 Jaeger and HotROD image references and digests, and verification evidence.
@@ -17,9 +17,10 @@ Manual deployments use a reviewed GitHub environment. The
 [script schedule](cutover.md#review-scheduled-scope) runs the same `deploy` job
 and reconciler in its own environment, `demo-scheduled`, behind the
 `DEMO_SCHEDULE_ENABLED` switch. The same job can run the
-[Helmfile engine](#helmfile-engine) instead of the scripts. It is off by default:
-scheduled runs take the scripts until `DEMO_DEPLOY_ENGINE` is `helmfile`, and once a
-companion release is installed the scripts refuse to run
+[Helmfile engine](#helmfile-engine) instead of the scripts. Scheduled runs take
+the scripts until `DEMO_DEPLOY_ENGINE` is `helmfile`, manual runs take Helmfile
+unless they set `engine=scripts`, and once a companion release is installed the
+scripts refuse to run
 ([the engine switch](#the-engine-switch),
 [Helmfile conversion](https://github.com/jaegertracing/jaeger-demo/issues/1)). The
 generated bundle and read-only `plan` operation of the earlier design are retired
@@ -29,23 +30,24 @@ The current workflow supports these inputs:
 
 | Input | Use |
 | --- | --- |
-| `expected_config_sha` | Full reviewed configuration SHA; activates restricted Stage 1 handover guards. Required with `engine=helmfile` |
+| `expected_config_sha` | Full reviewed configuration SHA. Required with `engine=helmfile`. With `engine=scripts` it activates the restricted single-stack Jaeger handover guards |
 | `demo_stack` | `oci`, `otel`, or `all`. Scripts only |
 | `otel_deploy_scope` | Component selection; despite its name it also selects OCI `jaeger` or `monitoring`. Scripts only |
 | `jaeger_image_tag` | Explicit Jaeger snapshot tag |
 | `hotrod_image_tag` | Explicit HotROD snapshot tag |
 | `image_tag` | Shared fallback when an independent tag is omitted |
-| `engine` | `scripts` (default) or `helmfile`. `scripts` is refused while a `demo-resources` companion release is installed ([the engine switch](#the-engine-switch)) |
+| `engine` | `helmfile` (default) or `scripts`. `scripts` is refused while a `demo-resources` companion release is installed ([the engine switch](#the-engine-switch)) |
 | `helmfile_operation` | Helmfile only: `apply` (default) or `install-companion` |
 | `companion_namespace` | Helmfile `install-companion` only: `default`, `jaeger`, `opensearch` or `otel-demo`; otherwise `none` |
 
-Supply each stack's existing published commit tags for the first handover, using
-separate OCI and OTel dispatches when they run different images. Do not use `latest`
-or leave image selection implicit for that reviewed run. Default image selection
-resolves upstream `jaegertracing/jaeger` main, never this configuration repository's
-SHA. Jaeger and HotROD tags can differ because they are published independently.
-Record the resolved digests even while the scripts still render tag references.
-Do not convert image reference syntax during the ownership transition.
+A reviewed scripts-engine run (`expected_config_sha` set) supplies each stack's
+published commit tags, using separate OCI and OTel dispatches when they run
+different images, and does not use `latest` or leave image selection implicit.
+Default image selection resolves upstream `jaegertracing/jaeger` main, never this
+configuration repository's SHA. Jaeger and HotROD tags can differ because they are
+published independently. The scripts render tag references, so record the
+resolved digests. The Helmfile engine resolves the same tags and, in `digest`
+mode, pins both images by digest ([images](#images)).
 
 A manual run that leaves the tags empty requires a published snapshot for upstream
 `main` HEAD. When there is none, typically because the upstream CI run for that
@@ -131,10 +133,22 @@ an authoritative last-known-good image-digest store.
 
 Keep a sanitized release summary with the configuration history. Keep detailed
 operational records privately through migration acceptance and while any recorded
-revision remains a supported rollback target. Confirm storage location, access and
-retention before handover; expiring GitHub logs alone are insufficient. Never
-publish Secret contents, credentials, raw Helm values or unreviewed configuration
-payloads.
+revision remains a supported rollback target. Where that private record is kept,
+who can read it and for how long are the maintainer's decision. It was left open
+at [final acceptance](#final-acceptance-checklist) and is not recorded here yet; expiring
+GitHub logs and artifacts alone are insufficient. Never publish Secret contents,
+credentials, raw Helm values or unreviewed configuration payloads.
+
+The public record of a change has three parts, and no separate release notes are
+written:
+
+- The [CHANGELOG.md](../CHANGELOG.md) entry says what the merge changed in the
+  repository. A merge is not a deployment.
+- The dated entry in the
+  [migration plan's evidence](MIGRATION.md#current-evidence-and-unresolved-gates)
+  says what happened in production, sanitized: the run links, the releases and
+  revisions that changed, the checks and who approved.
+- The run's [deployment record](#deployment-record) holds the detail for 90 days.
 
 ## Change and verification process
 
@@ -169,6 +183,7 @@ that job runs: `scripts/demo/deploy.py` unless the repository variable
 while it is. Read the variable before you read a scheduled run, because the two
 engines select, verify and record differently:
 
+<!-- not-rehearsed: reads a repository variable from GitHub -->
 ```bash
 gh variable get DEMO_DEPLOY_ENGINE --repo jaegertracing/jaeger-demo
 ```
@@ -177,7 +192,10 @@ Under either engine the run resolves the Jaeger and HotROD snapshot images from
 upstream `main` when it starts and uses the reviewed configuration on main.
 Renovate proposes chart, image and dependency changes for maintainer review, with
 a seven-day release-age policy and manual merges, and the next daily run applies
-what was merged. Unchanged storage, monitoring and sample-application inputs retain
+what was merged. A chart or tool version update cannot merge until a maintainer
+pushes the refreshed lock files and the changelog entry to the bot's branch. CI
+builds them as a patch for that push
+([completing a Renovate update](../CONTRIBUTING.md#completing-a-renovate-update)). Unchanged storage, monitoring and sample-application inputs retain
 their current releases.
 
 Generated trace history is disposable. No workflow or script takes or restores a
@@ -203,7 +221,7 @@ install creates the ConfigMap.
 
 | Component | Helm releases | Daily action and checks |
 | --- | --- | --- |
-| OpenSearch | `opensearch/opensearch`, `opensearch/opensearch-dashboards` | On input changes, upgrade OpenSearch on its existing PVC, wait for the StatefulSet, then upgrade Dashboards and wait for its Deployment. The Dashboards Pod is Ready only when its status API answers 200. Check the database and Dashboards versions against each chart's application version and write/read a fresh trace before recording success. The public Dashboards status is read up to 30 times, two seconds apart, while the route answers 502, 503 or 504 or the connection fails. After a Dashboards rollout, also run the [console and menu check](../examples/otel-demo/README.md#verifying-the-deployment). |
+| OpenSearch | `opensearch/opensearch`, `opensearch/opensearch-dashboards` | On input changes, upgrade OpenSearch on its existing PVC, wait for the StatefulSet, then upgrade Dashboards and wait for its Deployment. The Dashboards Pod is Ready only when its status API answers 200. Check the database and Dashboards versions against each chart's application version and write/read a fresh trace before recording success. The public Dashboards status is read up to 30 times, two seconds apart, while the route answers 502, 503 or 504 or the connection fails. The engine version is read as the `demo-operator` user, and the public check requires OpenSearch to refuse a write from an anonymous Dashboards session ([OpenSearch credentials](#opensearch-credentials)). After a Dashboards rollout, also run the [console and menu check](../examples/otel-demo/README.md#verifying-the-deployment). |
 | OTel Jaeger and HotROD | `jaeger/jaeger` | Refresh published snapshots, verify collector and HotROD endpoints, generator rollout, public query and UI. Check Helm ownership and update HotROD in place. An immutable selector change needs a separate reviewed migration. |
 | OTel sample application | `otel-demo/otel-demo` | On input changes, upgrade the reviewed chart and values, then verify the collector agent, frontend and load generator. After a rollout, also run the [control-interface check](../examples/otel-demo/README.md#verifying-the-deployment). |
 | OCI Jaeger and HotROD | `default/jaeger` | Refresh published snapshots, verify Jaeger, HotROD and generator rollouts, public HotROD dispatch and the Jaeger services API. Check the UI during post-run verification. |
@@ -293,33 +311,45 @@ bindings.
 **Helmfile engine.** Six releases and five fingerprints leave out the four
 companions, so accept on the run's own record. A re-run is a new attempt of the
 same run with its own artifact, `deploy-record-<run id>-<attempt>`, and the record
-names the run but not the attempt. The block therefore reads the run's latest
-attempt, requires it to be a completed, successful scheduled run, and downloads
+names the run but not the attempt. The first block therefore reads the run's
+latest attempt, requires the run to be completed and successful, and downloads
 only that attempt's record, so an earlier attempt's record cannot stand in for a
-later one that failed. It then requires a digest-mode apply that succeeded,
-verified OCI before OTel, left all ten releases `deployed` and patched the five
-fingerprints:
+later one that failed. It serves a run of either event:
 
+<!-- not-rehearsed: reads the run and downloads its artifact from GitHub -->
 ```bash
 bash -euo pipefail <<'EOF'
-: "${RUN_ID:?Set the scheduled run ID}"
+: "${RUN_ID:?Set the run ID}"
 run=$(gh run view "$RUN_ID" --repo jaegertracing/jaeger-demo --json attempt,event,status,conclusion)
-jq -e '.event == "schedule" and .status == "completed" and .conclusion == "success"' <<<"$run"
+jq -e '.status == "completed" and .conclusion == "success"' <<<"$run"
 attempt=$(jq -r .attempt <<<"$run")
-record="deploy-record-$RUN_ID-$attempt"
-gh run download "$RUN_ID" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record"
+gh run download "$RUN_ID" --repo jaegertracing/jaeger-demo \
+  --name "deploy-record-$RUN_ID-$attempt" --dir "deploy-record-$RUN_ID-$attempt"
+echo "Downloaded the record of attempt $attempt ($(jq -r .event <<<"$run")): set RUN_ATTEMPT=$attempt"
+EOF
+```
+
+The second block reads that record and requires a scheduled digest-mode apply
+that succeeded, verified OCI before OTel, left all ten releases `deployed` and
+patched the five fingerprints:
+
+<!-- rehearse: scheduled-record -->
+```bash
+bash -euo pipefail <<'EOF'
+: "${RUN_ID:?Set the scheduled run ID}" "${RUN_ATTEMPT:?Set the attempt the download printed}"
+record="deploy-record-$RUN_ID-$RUN_ATTEMPT/deploy-record.json"
 jq -e --arg run "$RUN_ID" '
   .run == $run and .event == "schedule" and .outcome == "succeeded"
   and .operation == "apply" and .imageMode == "digest"
   and .verifiedStacks == ["oci", "otel"] and .generatorRestarts == ["oci", "otel"]
   and (.releases | length) == 10 and all(.releases[]; .statusAfter == "deployed")
-  and (.fingerprints | length) == 5' "$record/deploy-record.json"
-jq -r '.releases[] | [.id, .revisionBefore, .revisionAfter, .changed] | @tsv' "$record/deploy-record.json"
-echo "Accepted on attempt $attempt of run $RUN_ID"
+  and (.fingerprints | length) == 5' "$record"
+jq -r '.releases[] | [.id, .revisionBefore, .revisionAfter, .changed] | @tsv' "$record"
+echo "Accepted on attempt $RUN_ATTEMPT of run $RUN_ID"
 EOF
 ```
 
-Both `jq -e` checks print `true`, or the block stops at the one that fails. The
+Each `jq -e` check prints `true`, or its block stops there. The
 table that follows has the revisions to compare with the
 pre-run record: a release whose inputs did not change keeps its revision. The
 record's `checks` hold each stack's check results with the running image
@@ -386,12 +416,15 @@ reports a cancelled scheduled run:
 3. To apply it the same day, first list the writers that are running or waiting
    and let them finish:
 
+   <!-- not-rehearsed: lists workflow runs on GitHub -->
    ```bash
+   bash -euo pipefail <<'EOF'
    for workflow in ci-deploy-demo.yml ci-opensearch-reset.yml ci-opensearch-volume-expand.yml; do
      gh api --paginate \
        "repos/jaegertracing/jaeger-demo/actions/workflows/$workflow/runs?per_page=100" \
        --jq '.workflow_runs[] | select(.status != "completed") | {id, event, status, created_at, html_url}'
    done
+   EOF
    ```
 
    Then re-run the cancelled scheduled run. A re-run deploys only while `main` is
@@ -440,6 +473,21 @@ are not generic rollback procedures. Storage expansion cannot be reversed by
 shrinking the PVC. Disposable trace data allows a separately approved narrow
 [reset](#reset-the-trace-data); it does not authorize routine destructive maintenance.
 
+### Symptoms seen on the hosted demo
+
+Diagnose before any retry or rollback
+([incidents and escalation](cutover.md#incidents-and-escalation)). Each row is a
+failure that happened, with where it is recorded:
+
+| Symptom | Seen cause | What resolved it |
+| --- | --- | --- |
+| OTel verification fails or the `checkout` trace query finds nothing while every Pod runs; Jaeger logs rejected bulk requests | The OpenSearch data volume passed the flood-stage watermark and the indices became read-only ([#187](https://github.com/jaegertracing/jaeger-demo/issues/187)) | Space freed by the index cleaner; OpenSearch lifts the block itself. The [disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts) and 7-day [retention](../examples/otel-demo/README.md#index-retention) now come first; the [trace reset](#reset-the-trace-data) is the approved last resort |
+| The shop loads, but orders stall and checkout span metrics stop after an OTel demo upgrade | The restarted `flagd` Pod stayed Ready and answered no flag evaluation ([#160](https://github.com/jaegertracing/jaeger-demo/issues/160)) | An administrator deleted the `flagd` Pod. The stack check now needs a completed request and a bucket newer than the change, so a run no longer passes in that state |
+| An OpenSearch deployment fails verification just after Helm reports ready | Dashboards answered 503 while it started ([#111](https://github.com/jaegertracing/jaeger-demo/issues/111)) | Fixed: the Dashboards Pod is Ready only when its status API answers, and the check retries the public status read for a bounded time |
+| A manual run stops before any change, naming a missing snapshot | Upstream `main` HEAD has no published snapshot ([#110](https://github.com/jaegertracing/jaeger-demo/issues/110)) | Dispatch again with `image_tag=latest` or a published commit tag |
+| A run stops at **Verify the deployment identity's access** | A merged change to `ops/rbac/deployer.yaml` is not applied to the cluster | An administrator applies the role and reruns `check` ([changing the role](deployer-access.md#changing-the-role)) |
+| A Certificate is not `Ready`, or a public route fails TLS | cert-manager, its issuers and the ingress controller are externally owned | Read the status ([certificate management](../examples/otel-demo/ingress/README.md#certificate-management)) and escalate to the cluster administrator; no workflow repairs them |
+
 ## OpenSearch storage maintenance
 
 Generated traces are disposable, so the repository holds no backup or restore
@@ -482,7 +530,7 @@ selects a namespace, a Pod, a workload or an index.
 
 | Resource | What the reset does |
 | --- | --- |
-| Pod `opensearch/opensearch-cluster-single-0`, container `opensearch` | Sends requests to the engine on `localhost:9200` |
+| Pod `opensearch/opensearch-cluster-single-0`, container `opensearch` | Sends requests to the engine on `localhost:9200` as the `demo-operator` user, whose credentials `curl` reads from a file mounted in that container ([OpenSearch credentials](#opensearch-credentials)). That user's role allows deletion only for index names of the form in the next row, so a rollover index or another name is refused by OpenSearch as well as skipped by the script |
 | Indices named `jaeger-main-jaeger-span-<date>`, `-service-`, `-dependencies-` and `-sampling-<date>`, with the date as `YYYY-MM-DD` | Deletes each one by its exact name, one request per index |
 | Deployment `jaeger/jaeger` | Restarts it and waits for the rollout |
 
@@ -495,6 +543,7 @@ templates. It needs no access beyond the deployer role
 1. Dispatch `operation=list` first. After approval the run prints the indices a
    reset would delete and the ones it would keep, and changes nothing.
 
+   <!-- not-rehearsed: dispatches a workflow on GitHub; the opensearch-reset rehearsal runs the operation on kind -->
    ```bash
    gh workflow run ci-opensearch-reset.yml --repo jaegertracing/jaeger-demo --ref main -f operation=list
    ```
@@ -504,6 +553,7 @@ templates. It needs no access beyond the deployer role
    then dispatch `operation=reset` and type the acknowledgment exactly, with no
    quotes or extra spaces:
 
+   <!-- not-rehearsed: dispatches a workflow on GitHub; the opensearch-reset rehearsal runs the operation on kind -->
    ```bash
    gh workflow run ci-opensearch-reset.yml --repo jaegertracing/jaeger-demo --ref main \
      -f operation=reset -f 'acknowledgment=delete all Jaeger trace indices in opensearch/opensearch-cluster-single-0'
@@ -548,7 +598,10 @@ review instead, pause the schedule before merging and dispatch the
 `otel` / `opensearch` and `otel` / `otel-demo` upgrades manually
 ([merging a change](#merging-a-change)).
 
-Two operator steps follow the merge. Neither blocks a deployment.
+Two operator steps followed the merge, and neither blocked a deployment. Both
+are done on the hosted cluster
+([migration plan](MIGRATION.md#current-evidence-and-unresolved-gates)); they stay
+here for a cluster that still carries the wider role or the tooling's leftovers.
 
 1. **Apply the reduced role.** `ops/rbac/deployer.yaml` no longer grants the
    `jaeger-demo-recovery` role anything that only the backup and restore tooling
@@ -566,21 +619,43 @@ Two operator steps follow the merge. Neither blocks a deployment.
    a disposable Pod `jaeger-os-verify-<run>` that it removed afterwards. The first
    run also created the cluster-scoped VolumeSnapshotClass
    `jaeger-opensearch-oci-retain`. Nothing deleted the retained objects, and the
-   workflow identities can no longer read them. With an administrator kubeconfig,
-   list them first. These commands change nothing:
+   workflow identities can no longer read them. With `KUBECONFIG` set to an
+   administrator kubeconfig, list them first. These commands change nothing:
 
+   <!-- not-rehearsed: lists what the removed backup tooling left, which no rehearsal cluster holds -->
    ```bash
-   kubectl get volumesnapshotclass jaeger-opensearch-oci-retain
-   kubectl -n opensearch get volumesnapshots -l jaegertracing.io/recovery-source=opensearch
+   bash -euo pipefail <<'EOF'
+   : "${KUBECONFIG:?Set the administrator kubeconfig}"
+   # Each snapshot kind exists only where its own CRD is installed, so each is asked for
+   # separately. Any other failure, a denied or failed read included, stops the listing.
+   served=$(kubectl api-resources --api-group=snapshot.storage.k8s.io -o name)
+   if grep -q '^volumesnapshotclasses\.' <<<"$served"; then
+     kubectl get volumesnapshotclass jaeger-opensearch-oci-retain --ignore-not-found
+   else
+     echo "volumesnapshotclasses: not served by this cluster"
+   fi
+   if grep -q '^volumesnapshots\.' <<<"$served"; then
+     kubectl -n opensearch get volumesnapshots -l jaegertracing.io/recovery-source=opensearch
+   else
+     echo "volumesnapshots: not served by this cluster"
+   fi
+   if grep -q '^volumesnapshotcontents\.' <<<"$served"; then
+     kubectl get volumesnapshotcontents \
+       -o custom-columns='NAME:.metadata.name,CLASS:.spec.volumeSnapshotClassName,POLICY:.spec.deletionPolicy,SNAPSHOT:.spec.volumeSnapshotRef.name,NAMESPACE:.spec.volumeSnapshotRef.namespace'
+   else
+     echo "volumesnapshotcontents: not served by this cluster"
+   fi
    kubectl -n opensearch get persistentvolumeclaims,configmaps,pods -l jaegertracing.io/recovery-source=opensearch
-   kubectl get volumesnapshotcontents \
-     -o custom-columns='NAME:.metadata.name,CLASS:.spec.volumeSnapshotClassName,POLICY:.spec.deletionPolicy,SNAPSHOT:.spec.volumeSnapshotRef.name,NAMESPACE:.spec.volumeSnapshotRef.namespace'
    kubectl -n opensearch get persistentvolumeclaims \
      -o custom-columns='NAME:.metadata.name,VOLUME:.spec.volumeName,CAPACITY:.status.capacity.storage,PHASE:.status.phase'
+   echo "The listing is complete"
+   EOF
    ```
 
-   A `NotFound` answer, or an error that the server has no such resource type,
-   means that kind was never created. Deleting anything found is a separate,
+   An empty answer, or the line that a kind is not served by the cluster, means
+   that kind was never created. The listing is complete only when its last line
+   says so: any other error stops it, and a stopped listing is no basis for a
+   cleanup. Deleting anything found is a separate,
    explicitly approved administrator action, because it is not reversible:
 
    - A restored claim `jaeger-os-restore-<run>` is a full copy of the data volume
@@ -597,13 +672,197 @@ Two operator steps follow the merge. Neither blocks a deployment.
    - Delete by exact name, one object at a time, after reading the list again.
      Record what was found, what was deleted and when in the release record.
 
+## OpenSearch credentials
+
+The OpenSearch security plugin is enabled
+([#42](https://github.com/jaegertracing/jaeger-demo/issues/42)). The public
+Dashboards route needs no login: a visitor is signed in as the anonymous user,
+whose OpenSearch role (`demo_public_read`) can read the Jaeger trace indices and
+the Dashboards saved objects and can write nothing. Dashboards saves objects,
+workspaces and settings with the visitor's identity, so OpenSearch refuses those
+writes. That role is the control; no Dashboards setting is relied on. Every
+writer is a named internal user with its own role.
+
+| OpenSearch user | Used by | Secret (namespace/name, keys) |
+| --- | --- | --- |
+| `jaeger` | Jaeger and its index cleaner | `jaeger/jaeger-opensearch-credentials`: `password` |
+| `kibanaserver` | The Dashboards server | `opensearch/opensearch-dashboards-account`: `username`, `password`, `cookie` |
+| `workspace-bootstrap` | The sidecar of the Dashboards Pod | `opensearch/opensearch-workspace-bootstrap-curl`: `curlrc` |
+| `demo-operator` | `verify_trace.py`, `opensearch_reset.py`, `opensearch-expand-volume.sh`, in the OpenSearch container | `opensearch/opensearch-operator-curl`: `curlrc` |
+| `security-admin` | An administrator [changing the security policy](#changing-the-security-policy). Mounted in no Pod | `opensearch/opensearch-security-admin`: `curlrc` |
+
+Two more Secrets hold no account: `opensearch/opensearch-internal-users`
+(`internal_users.yml`, the users with their password hashes) and
+`opensearch/opensearch-security-certs` (`root-ca.pem`, `node.pem`,
+`node-key.pem`). The transport layer requires TLS once the plugin is enabled,
+also on one node. The REST port (9200) stays plain HTTP inside the cluster and
+has no public route, so the passwords cross the cluster network unencrypted.
+That is a recorded exception to the execution contract
+([docs/MIGRATION.md](MIGRATION.md#execution-contract)) until
+[#219](https://github.com/jaegertracing/jaeger-demo/issues/219) adds TLS there.
+
+- **Where the values live.** Only in those Secrets. They are in no file of this
+  repository, no Helm release and no rendered manifest. The roles, the role
+  mappings and the authentication settings are not secret: they are reviewed in
+  `examples/otel-demo/opensearch-values.yaml` and rendered as the ConfigMap
+  `opensearch-security-policy`.
+- **Who creates them.** A cluster administrator, once, before the first
+  deployment that references them:
+
+  <!-- not-rehearsed: an administrator's command with a placeholder; the opensearch-reset rehearsal calls the same function on kind -->
+  ```bash
+  python3 scripts/demo/opensearch_security.py bootstrap --context <kubeconfig-context>
+  ```
+
+  It creates each absent Secret: a random password per account, the internal
+  users with a bcrypt hash of each, and a new CA with one node certificate valid
+  for ten years. It hashes with the security plugin's own tool in a one-off Pod
+  in the `opensearch` namespace, which reads the passwords on standard input.
+  The Pod runs the image of the OpenSearch StatefulSet, or, before one exists,
+  the application version of the pinned chart. It needs `openssl`, PyYAML and,
+  for that second case, `helm`; `requirements` in place of `bootstrap` checks
+  them without a cluster. No value is printed, passed on a command line or
+  written to a file. An existing Secret is kept, so a second run changes
+  nothing, and an existing `jaeger` password is hashed, not replaced. `status`
+  in place of `bootstrap` reports `present`, `absent` or `incomplete` from the
+  key names alone and exits non-zero unless every Secret is present. A key with
+  an empty value counts as missing. The commands refuse an empty `--context`.
+  No workflow identity runs them.
+- **What a deployment checks.** Before its first write, a Helmfile apply reads
+  the names of the keys that hold a value in each Secret a release references,
+  and refuses the run while one is absent, naming it. A Pod that references a
+  missing Secret cannot start, and both the OpenSearch StatefulSet and Jaeger's
+  Deployment stop the running Pod before they start the replacement.
+- **What a deployment verifies.** After the OTel releases, a Helmfile apply's
+  public check signs in to Dashboards as a visitor and attempts one saved-object
+  write, which OpenSearch must refuse with 403. The 30-minute smoke check does the
+  same. A scripts-engine run checks the public Jaeger routes only and does not
+  make that attempt, so its success does not show that a visitor cannot write.
+- **The Jaeger configuration gate.** The gate accepts one reference,
+  `ES_PASSWORD` from the `jaeger` Secret and key in the OTel stack, and gives the
+  binary a fixed placeholder, because validation only has to resolve the name. A
+  literal `ES_PASSWORD` in that stack fails the gate, as does any other
+  environment value that is not a literal.
+- **The script path.** An upgrade with `examples/otel-demo/deploy-all.sh` reads
+  the Secrets of the releases in its scope before its first change and stops
+  while one is missing. `clean`, which only an administrator runs, deletes both
+  namespaces with the Secrets, so it creates the namespaces and runs `bootstrap`
+  again before it installs anything
+  ([OpenSearch credentials](../examples/otel-demo/README.md#opensearch-credentials)).
+- **Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage
+  counters with the server's own identity (`kibanaserver`), and no Dashboards
+  setting removes the route. A visitor can add small counter documents, under
+  names the visitor chooses, to the Dashboards index. It cannot change or delete
+  an object, and the trace indices are unaffected. The maintainer accepted this
+  for [#42](https://github.com/jaegertracing/jaeger-demo/issues/42) on November
+  30, 2026; [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)
+  tracks refusing the route at the public boundary.
+
+### Enabling the security plugin
+
+The plugin loads the policy and the internal users into its index on the first
+start with security enabled, and leaves the existing indices as they are. That
+start is one deployment:
+
+1. An administrator runs `bootstrap` and `status` reports every Secret present.
+2. Pause the schedule, merge, and dispatch with `engine=helmfile` and
+   `expected_config_sha`
+   ([When a change alters a release's objects](#when-a-change-alters-a-releases-objects)).
+   OpenSearch restarts once, so trace ingestion pauses until it and then
+   Dashboards and Jaeger are Ready.
+3. The run's own checks cover a fresh trace, the engine version and the refused
+   anonymous write. Also run the visitor checks of
+   [Verifying the deployment](../examples/otel-demo/README.md#verifying-the-deployment).
+
+Going back needs an order, because with the plugin disabled its index,
+`.opendistro_security`, is an ordinary index. An unsecured Dashboards would let
+any visitor read the password hashes in it and change the role mappings, and a
+later secured start would load that index, not the reviewed policy. So the index
+is deleted while no visitor can reach OpenSearch:
+
+1. Pause the schedule. Roll `opensearch` back to the `revisionBefore` of the
+   run's record
+   ([roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)).
+   The application version does not change, so this is not a downgrade.
+   Dashboards still has the secured configuration and cannot sign in to an
+   unsecured OpenSearch, so the public route serves nothing.
+2. Delete the index from inside the OpenSearch container, as the cluster
+   administrator, and check that it is gone:
+
+   <!-- not-rehearsed: part of the rollback, which no rehearsal runs -->
+   ```bash
+   kubectl -n opensearch exec opensearch-cluster-single-0 -c opensearch -- \
+     curl -fsS -X DELETE 'http://localhost:9200/.opendistro_security'
+   ```
+
+3. Only then roll `opensearch-dashboards` back to its `revisionBefore`, and
+   revert the change on `main` before the schedule is enabled again.
+
+A later attempt then starts from the reviewed policy and the Secrets again,
+because the plugin initializes an index that does not exist. This order has not
+been rehearsed; the kind rehearsal covers the change forward only.
+
+### Changing the security policy
+
+The plugin reads `config.yml`, `roles.yml` and `roles_mapping.yml` only when its
+index does not exist. After the first secured start, a merged edit to the roles
+or role mappings in `opensearch-values.yaml` changes the ConfigMap and nothing
+else: restarting the Pod does not apply it. An administrator applies it:
+
+<!-- not-rehearsed: an administrator's command with a placeholder; the opensearch-reset rehearsal calls the same function on kind -->
+```bash
+python3 scripts/demo/opensearch_security.py apply --context <kubeconfig-context>
+```
+
+It sends each role and role mapping of the committed file to the security REST
+API as `security-admin`, from inside the OpenSearch container, with the request
+and its credentials on standard input, and prints one HTTP status per entry. It
+does not send reserved entries, which the API refuses to change, does not delete
+a role that the file no longer has, and does not apply `config.yml`. The
+plugin's `securityadmin.sh` cannot be used here, because it needs TLS on the
+REST port. Run the visitor checks afterwards. Until someone applies an edit,
+the cluster keeps the policy it loaded, which the PR's review cannot see: state
+in the PR which edits need this step.
+
+### Replacing the credentials
+
+An administrator replaces one account's password with
+
+<!-- not-rehearsed: an administrator's command with placeholders; the opensearch-reset rehearsal calls the same function on kind -->
+```bash
+python3 scripts/demo/opensearch_security.py rotate --context <kubeconfig-context> --user <account>
+```
+
+for `jaeger`, `kibanaserver`, `workspace-bootstrap`, `demo-operator` or
+`security-admin`. It hashes a new random password, sends the hash to the
+security REST API as `security-admin`, then replaces the account's Secret and
+the account's hash in `opensearch-internal-users`, so that a later first start
+of the plugin would load the same password. If a Secret cannot be replaced
+after the cluster accepted the hash, it puts the previous password back in the
+running cluster and in the account's Secret, and says so. If that cannot be
+done either, it names what still holds the new password, and the account's
+readers fail until an administrator repairs it. One rotation runs at a time:
+the command creates the ConfigMap `opensearch/opensearch-security-rotation`
+first and deletes it last, and refuses without changing anything while it
+exists. An interrupted rotation leaves it; delete it once no rotation is
+running. It prints what to restart: the Jaeger Deployment for
+`jaeger`, the Dashboards Deployment for `kibanaserver`, and nothing for the
+accounts whose readers take the mounted file on every request. Pause the
+schedule for `jaeger` and `kibanaserver`, because the old password stops working
+at once and the reader fails until its restart. `bootstrap` never replaces a
+password: it refuses to create one for an account whose hash already exists.
+
+The certificates are independent of the accounts: delete
+`opensearch-security-certs`, run `bootstrap`, and restart the OpenSearch Pod
+during a paused schedule.
+
 ## Helmfile engine
 
 [scripts/demo/helmfile_deploy.py](../scripts/demo/helmfile_deploy.py) deploys the
 ten releases of `helmfile.yaml` and `helmfile-resources.yaml.gotmpl` from the same
 `deploy` job, identities, role and concurrency group as the scripts
 ([#73](https://github.com/jaegertracing/jaeger-demo/issues/73)). Its first
-production use is manual adoption. The [Helmfile adoption](cutover.md#helmfile-adoption)
+production use was manual adoption. The [Helmfile adoption](cutover.md#helmfile-adoption)
 runbook gives the procedure: the operator shell and checks, the ownership patches
 and companion installs in their order, the adoption apply and the no-op that
 follows, and the recovery, rollback and de-adoption steps
@@ -614,17 +873,17 @@ follows, and the recovery, rollback and de-adoption steps
 | Run | Engine |
 | --- | --- |
 | Scheduled | `helmfile` only while the repository variable `DEMO_DEPLOY_ENGINE` is `helmfile`; otherwise, and while it is unset, the scripts |
-| Manual | The `engine` input, default `scripts` |
+| Manual | The `engine` input, default `helmfile` |
 
 The job sets `DEPLOY_ENGINE` from these. With `scripts` the job runs exactly the
 script path: the Helmfile steps are skipped and **Reconcile demo components** runs
 `deploy.py`.
 
-Leave `DEMO_DEPLOY_ENGINE` unset until manual adoption and a verified no-op apply
-([migration plan](MIGRATION.md) phase 6). Before setting it to `helmfile`, merge the
-reviewed change that sets [helmfile/images.yaml](../helmfile/images.yaml) to
-`mode: digest`: a scheduled run refuses `live` mode, so with `live` every scheduled
-run would stop at **Resolve and validate images**.
+`DEMO_DEPLOY_ENGINE` is `helmfile` only on a cluster whose manual adoption and
+no-op apply are verified ([migration plan](MIGRATION.md) phase 6), and only while
+[helmfile/images.yaml](../helmfile/images.yaml) is `mode: digest`: a scheduled run
+refuses `live` mode, so with `live` every scheduled run would stop at
+**Resolve and validate images**.
 
 The scripts engine refuses to run while Helm holds a `demo-resources` companion
 release in any of the four release namespaces
@@ -663,8 +922,8 @@ run, a manual dispatch, the reviewed handover and a clean reinstall.
   ([deployer access](deployer-access.md)), does not pass through `deploy.py`.
   On a cluster with a companion release, do not run one.
 
-So on an adopted cluster a manual dispatch that leaves `engine` at its default is
-refused, and so is a scheduled run while `DEMO_DEPLOY_ENGINE` is not `helmfile`.
+So on an adopted cluster a manual dispatch with `engine=scripts` is refused, and
+so is a scheduled run while `DEMO_DEPLOY_ENGINE` is not `helmfile`.
 
 Going back to the scripts is therefore not a switch flip once a companion is
 installed. First pause the schedule and let every queued or running writer finish
@@ -681,6 +940,7 @@ only because Helmfile deployed them.
 A manual Helmfile run requires `expected_config_sha`, and the first step refuses
 the run without it. A reviewer approves it in `demo-apply` as usual:
 
+<!-- not-rehearsed: dispatches a workflow on GitHub; the helmfile-deploy rehearsal runs the reconcile on kind -->
 ```bash
 gh workflow run ci-deploy-demo.yml --repo jaegertracing/jaeger-demo --ref main \
   -f engine=helmfile -f expected_config_sha="$(git rev-parse origin/main)"
@@ -691,6 +951,7 @@ reconciles all ten releases, and helm-diff decides which ones change. The first
 install of a companion is a separate dispatch for one namespace, after its
 reviewed ownership patches ([cutover](cutover.md#apply-the-ownership-patches)):
 
+<!-- not-rehearsed: dispatches a workflow on GitHub; the helmfile-runbook rehearsal runs the install on kind -->
 ```bash
 gh workflow run ci-deploy-demo.yml --repo jaegertracing/jaeger-demo --ref main \
   -f engine=helmfile -f expected_config_sha="$(git rev-parse origin/main)" \
@@ -747,6 +1008,17 @@ and restarts nothing, so no pod template changes. A scheduled run never installs
   never rendered values. Reconcile applies only a selection whose compatibility
   receipt matches it and the configuration commit.
 
+In `digest` mode Jaeger and HotROD are resolved separately
+(`scripts/demo/promotion_images.py`, through
+`scripts/utils/resolve-demo-snapshot-tags.sh`), so the two can come from different
+commits, and the record names each:
+
+| Image tag input | Scheduled run | Manual run |
+| --- | --- | --- |
+| None | The snapshot of upstream `main` HEAD. When that tag is not published, the newest published commit tag | The snapshot of upstream `main` HEAD. When that tag is not published, the run stops at **Resolve and validate images** |
+| A commit tag | Not applicable: a scheduled run has no inputs | Exactly that tag. An unpublished tag stops the run; no other image is substituted |
+| `latest` | Not applicable | The newest published commit tag, never the moving `latest` tag itself |
+
 ### What a Helmfile run does
 
 Before the first step that holds the OCI API key:
@@ -776,13 +1048,16 @@ the pinned tools for every Helm and Helmfile call:
    `default/jaeger-demo-deployment-revisions`, which it requires; one `helm list`
    per release namespace; `helm history --max 1` for each selected release, which
    must agree with the listing in status and revision; for a companion install the
-   checks above; and the OpenSearch data claim and volume.
+   checks above; and the OpenSearch data claim and volume. On an apply it also reads
+   the key names of each Secret that a release references and an administrator
+   creates ([OpenSearch credentials](#opensearch-credentials)), and requires them.
 3. Runs `release_phases.run`: a release in any state but `deployed` or `failed`,
    or absent without a requested first install, stops the run here, before any
    write. Then the OCI releases (`default/prometheus`, `default/jaeger`,
    `default/demo-resources`), the OCI checks, the OTel releases in `needs` order
    with their companions last, and the OTel checks. Each release runs alone:
 
+   <!-- not-rehearsed: the engine's own command with placeholders, shown for explanation -->
    ```bash
    helmfile -f .helmfile-locked.yaml --state-values-file <images> \
      -l namespace=<ns>,name=<name> --skip-deps <apply|sync> --concurrency 1 --reset-values \
@@ -791,7 +1066,14 @@ the pinned tools for every Helm and Helmfile call:
    ```
 
    A companion uses `-f helmfile-resources.yaml.gotmpl` with the values of
-   `companion_values.py`. A `deployed` release is applied, so an empty diff changes
+   `companion_values.py`, and adds `--server-side=true --force-conflicts` to its
+   `--sync-args`. The
+   deploy scripts created the supplemental objects with `kubectl apply`, so the
+   field manager `kubectl-client-side-apply` owns their fields, and a companion
+   release is stored with server-side apply, where changing a field another
+   manager owns is a conflict. The companion's reviewed manifest is the whole
+   desired state of those objects, so Helm takes each field it sets
+   ([#222](https://github.com/jaegertracing/jaeger-demo/issues/222)). The six application releases are not forced. A `deployed` release is applied, so an empty diff changes
    nothing; a `failed` one is synced, even with an empty diff. Each release must be
    `deployed` afterwards, or the run fails there. There is no global
    `--rollback-on-failure`: Helmfile passes it to Helm only for the two Jaeger
@@ -861,10 +1143,14 @@ To see what a run would change, run the same preparation and then the read-only
 `.helmfile-locked.yaml` is current and its archives match the lock. It reports a
 release that is not `deployed` as changed, because the apply would sync it:
 
+<!-- not-rehearsed: needs the public chart repositories and the registry; the helmfile-deploy rehearsal calls the same functions on kind -->
 ```bash
+bash -euo pipefail <<'EOF'
+: "${KUBECONFIG:?Set a kubeconfig for the cluster; diff only reads}"
 python3 scripts/demo/helmfile_deploy.py prepare
 python3 scripts/demo/helmfile_deploy.py images   # digest mode only
 python3 scripts/demo/helmfile_deploy.py diff
+EOF
 ```
 
 The **Helmfile deploy driver rehearsal** CI job runs the driver on a kind cluster
@@ -878,6 +1164,23 @@ deployer kubeconfig the runbook writes
 
 ### When a Helmfile run fails
 
+- **A release fails with `Apply failed with N conflict: conflict with "<manager>"`**:
+  the release is stored with server-side apply, and another field manager owns a
+  field that the upgrade changes. The object with the conflict is not changed;
+  objects that Helm applied before it in the same upgrade can be. What the
+  release is left as depends on the release. `default/jaeger` and `jaeger/jaeger`
+  set `atomic: true`, so Helm rolls the failed upgrade back, and after a
+  successful rollback the latest revision is `deployed`, a copy of the previous
+  one, with the failed revision below it. Every other release is left `failed`.
+  Read `helm history <release> -n <namespace>` before choosing a recovery step
+  ([recover a failed release](cutover.md#recover-a-failed-release)). The engine
+  forces such a conflict when it applies or syncs a companion release, so from a
+  run this names an application release: find what set the field before changing
+  anything. A first companion install and a `helm rollback` from the runbook are
+  not forced, so a companion can still show it there. The first changed field of an adopted companion object failed this
+  way until [#222](https://github.com/jaegertracing/jaeger-demo/issues/222), with `kubectl-client-side-apply` as the manager. Helm owns what
+  it sets on those objects, but a field a companion manifest later stops setting
+  stays on the object while `kubectl-client-side-apply` still owns it.
 - **Refused** (the record's `outcome`): nothing was written. Fix the input or the
   state the error names. A release in a `pending-*` or `unknown` state, or a
   missing application release, needs an operator before any run continues
@@ -964,6 +1267,95 @@ repository's Actions can read both. On an error the command prints only its type
 the commands' own output above it in the log has the detail. Copy what a rollback needs into the private release record before the
 artifact expires.
 
+### Last-known-good state
+
+No store in the cluster or the repository holds a last-known-good deployment. It
+is the most recent apply whose record has `outcome: succeeded`: both stacks passed
+their checks, and the record names the configuration commit, each image's
+reference, source commit and digest, the chart archives, the tool versions and
+every release's revision. The fingerprints in
+`default/jaeger-demo-deployment-revisions` are patched only after a stack passes,
+but they hold no image digest and are not that state. A run that failed or was
+refused never becomes last-known-good, whatever it changed.
+
+The newest run of the workflow is not always that apply. It can be a companion
+install, or a run that failed and left the cluster in a state no record
+verifies. The block walks the runs by the time of their last update, newest
+first. It names every run that is newer than the last-known-good apply and did
+not succeed, skips a successful run that is not an apply, and stops with an
+error at a successful run that has no record (an expired artifact, or a
+scripts-engine run), because the state cannot then be read from the records:
+
+<!-- not-rehearsed: reads runs and downloads artifacts from GitHub -->
+```bash
+bash -euo pipefail <<'EOF'
+found=""
+while read -r id attempt conclusion; do
+  if [ "$conclusion" = skipped ]; then
+    continue
+  fi
+  if [ "$conclusion" != success ]; then
+    echo "Run $id (attempt $attempt, ${conclusion:-in progress}) is newer and did not succeed: read it before trusting what follows"
+    continue
+  fi
+  record="deploy-record-$id-$attempt"
+  if ! gh run download "$id" --repo jaegertracing/jaeger-demo --name "$record" --dir "$record" 2>/dev/null; then
+    echo "Run $id succeeded but has no deployment record; the last-known-good state is not in the records" >&2
+    exit 1
+  fi
+  if jq -e '.outcome == "succeeded" and .operation == "apply"' "$record/deploy-record.json" >/dev/null; then
+    found=$record
+    break
+  fi
+  echo "Run $id: not a successful apply, skipped"
+done < <(gh run list --repo jaegertracing/jaeger-demo --workflow ci-deploy-demo.yml --limit 40 \
+  --json databaseId,attempt,conclusion,updatedAt \
+  --jq 'sort_by(.updatedAt) | reverse | .[] | "\(.databaseId) \(.attempt) \(.conclusion)"')
+: "${found:?No successful apply among the last 40 runs}"
+jq -r '"run \(.run), configuration \(.configCommit)",
+  (.images | to_entries[] | .key as $stack | .value | to_entries[]
+    | "\($stack) \(.key) \(.value.sourceCommit) \(.value.reference)"),
+  (.releases[] | "\(.id) revision \(.revisionAfter)")' "$found/deploy-record.json"
+EOF
+```
+
+A run named as newer and not successful may have changed the cluster after the
+last-known-good apply: a failed apply, an apply that passed and then failed to
+upload its record, or a later attempt that failed after an earlier one passed.
+The row is the run's latest attempt only. Read that run and its attempts
+([when a Helmfile run fails](#when-a-helmfile-run-fails)) before treating the
+revisions printed here as what the cluster holds.
+
+How to return to it depends on what has to go back:
+
+- **Images, exactly.** The revisions this record lists for `default/jaeger` and
+  `jaeger/jaeger` store the digest-pinned references, so rolling those two
+  releases back to them restores the recorded image bytes. The target is each
+  release's `revisionAfter` in this record, also when its `changed` is `false`.
+  [Roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)
+  has the history checks and the rollback command, but its own extraction reads
+  `revisionBefore` of the releases a failed run changed, which is the state
+  before that run: do not use that extraction here. The next apply resolves
+  upstream `main` again and undoes the rollback: set `DEMO_SCHEDULE_ENABLED` to
+  `false` first and keep it there for as long as the images must stay.
+- **Images, by tag.** A manual apply of the reviewed commit with
+  `jaeger_image_tag` and `hotrod_image_tag` set to the recorded source commits
+  ([which image a run selects](#images)) resolves those tags again and applies
+  whatever digest they name now, before it writes its record. It restores the
+  recorded bytes only if neither tag was republished, and the comparison of the
+  new record's digests with the recorded ones comes after the change. Use it
+  when a rollback is not possible, and treat a differing digest as an incident.
+- **Configuration.** The workflow deploys only `main`, and a manual Helmfile run
+  only the commit named by `expected_config_sha`. Return to an earlier
+  configuration with a reviewed revert on `main`, never by dispatching an old
+  commit.
+- **Any other release.** The same checks and rollback command, with that
+  release's `revisionAfter` from this record. An OpenSearch downgrade is not a
+  rollback.
+
+The artifact expires after 90 days. Copy what a return needs into the private
+release record while it can still be read.
+
 ## Helmfile acceptance
 
 The deploy workflow's [Helmfile engine](#helmfile-engine) runs `helmfile apply` in
@@ -973,10 +1365,185 @@ mutation. It adds no bundle and no second identity. Its first
 ownership adoption freezes live chart/config/image references. A verified no-op
 apply follows adoption; digest-reference promotion is a separate deployment.
 
-Verified manual adoption unlocks guarded automation. Final cutover acceptance
-requires a successful scheduled refresh, a reviewed Renovate chart bump, another
-healthy no-op result, and at least 24 hours of observation. Core removal waits for
-that acceptance and the separate post-adoption refactors to merge.
+Verified manual adoption unlocks guarded automation. Final cutover acceptance is
+the exit of [phase 7](MIGRATION.md#7-promotion-and-acceptance) and follows the
+checklist below. The post-adoption refactors start after it, and core removal
+waits for them to merge.
+
+### Final acceptance checklist
+
+The agent collects the evidence; the maintainer who administers the cluster
+accepts. Items 1 to 4 are read from GitHub and the public endpoints and need no
+cluster credentials. What they show about the cluster itself (release statuses
+and revisions, the OpenSearch data claim, the Certificates, the running images,
+the identity's access) is what each run checked with its own identity and wrote
+to its record and log; nothing here reads the cluster again. Evidence that only
+cluster credentials can give, such as an administrator's `check --user` of both
+identities or a [live drift report](helmfile-applications.md#live-drift-report),
+comes from the maintainer and is named as theirs. Record each result, dated and
+sanitized, in the
+[migration plan's evidence](MIGRATION.md#current-evidence-and-unresolved-gates).
+
+1. **Scheduled refresh.** One scheduled run through the Helmfile engine in
+   `digest` mode, accepted with the two blocks in
+   [Accepting the first scheduled run](#accepting-the-first-scheduled-run).
+2. **Reviewed Renovate chart update.** One chart update that Renovate opened,
+   reviewed and merged, then applied either by a scheduled run or under review
+   with the schedule paused
+   ([When a change alters a release's objects](#when-a-change-alters-a-releases-objects)).
+   It is accepted only when the next scheduled run after it succeeds, checked as
+   in item 1. The record of the run that applied it shows `changed: true` for the
+   chart's release and the new chart archive.
+3. **Healthy no-op.** One `digest` mode apply after adoption whose record shows
+   every release unchanged. Upstream publishes a new snapshot most days, so a
+   scheduled run usually changes both Jaeger releases. A manual dispatch repeats
+   the previous run's inputs when its `expected_config_sha` is the commit that
+   run deployed and its `jaeger_image_tag` and `hotrod_image_tag` are the source
+   commits in that run's record (`image_tag` alone when both are the same
+   commit). Download the record of its latest attempt with the first block of
+   [Accepting the first scheduled run](#accepting-the-first-scheduled-run), which
+   takes a run of either event, then check that record:
+
+   <!-- rehearse: noop-record -->
+   ```bash
+   bash -euo pipefail <<'EOF'
+   : "${RUN_ID:?Set the ID of the no-op run}" "${RUN_ATTEMPT:?Set the attempt the download printed}"
+   record="deploy-record-$RUN_ID-$RUN_ATTEMPT/deploy-record.json"
+   jq -e --arg run "$RUN_ID" '
+     .run == $run and .outcome == "succeeded" and .operation == "apply" and .imageMode == "digest"
+     and .verifiedStacks == ["oci", "otel"] and (.releases | length) == 10
+     and all(.releases[]; .statusAfter == "deployed" and .changed == false
+       and .revisionBefore == .revisionAfter)
+     and .checks.otel.openSearchDataBindingUnchanged == true' "$record"
+   jq -r '.images | to_entries[] | .key as $stack | .value | to_entries[]
+     | [$stack, .key, .value.sourceCommit, .value.digest] | @tsv' "$record"
+   EOF
+   ```
+
+   The table it prints names each image's source commit and digest, to compare
+   with the previous run's record.
+4. **Observation.** At least 24 hours with no unexplained failure. The window
+   starts when the run that accepts the last reviewed change (item 2) finishes,
+   and it spans at least one further scheduled run. The block lists the smoke
+   check, which is scheduled every 30 minutes, and the three workflows that
+   change the cluster. It takes every run created inside the window, and every
+   run created in the seven days before it that was updated at or after the
+   window's start, so a run that waited for approval or for the concurrency
+   group and ran inside the window is included. A run created earlier than that
+   is not listed. The listing has one row per run, with the latest attempt's
+   conclusion and the time of the last update:
+
+   <!-- not-rehearsed: lists workflow runs on GitHub -->
+   ```bash
+   bash -euo pipefail <<'EOF'
+   : "${FROM:?Set the UTC start of the window, for example 2026-11-30T13:20:00Z}"
+   : "${TO:?Set the UTC end of the window}"
+   early=$(jq -rn --arg from "$FROM" '$from | fromdateiso8601 - 604800 | todateiso8601')
+   for workflow in demo-smoke.yml ci-deploy-demo.yml ci-opensearch-reset.yml ci-opensearch-volume-expand.yml; do
+     listed=$(gh run list --repo jaegertracing/jaeger-demo --workflow "$workflow" --created "$early..$TO" \
+       --limit 1000 --json databaseId,event,conclusion,attempt,createdAt,updatedAt)
+     jq -e 'length < 1000' <<<"$listed" >/dev/null || { echo "$workflow: 1000 runs or more, the listing is cut" >&2; exit 1; }
+     runs=$(jq --arg from "$FROM" '[.[] | select(.createdAt >= $from or .updatedAt >= $from)]
+       | sort_by(.createdAt)' <<<"$listed")
+     jq -r --arg workflow "$workflow" \
+       '"\($workflow): \(length) run(s), \(map(select(.conclusion == "success" and .attempt == 1)) | length) successful on the first attempt"' <<<"$runs"
+     # Every run of a workflow that changes the cluster; of the smoke check only the exceptions.
+     jq -r --arg workflow "$workflow" --arg to "$TO" '.[]
+       | select($workflow != "demo-smoke.yml" or .conclusion != "success" or .attempt != 1 or .updatedAt > $to)
+       | [.databaseId, .event, .conclusion, "attempt \(.attempt)", .createdAt, "updated \(.updatedAt)"] | @tsv' <<<"$runs"
+     if [ "$workflow" = demo-smoke.yml ]; then
+       # Only a run that passed on its first attempt and finished inside the window counts as a check.
+       jq -r --arg from "$FROM" --arg to "$TO" '[$from, (.[] | select(.conclusion == "success" and .attempt == 1
+           and .createdAt >= $from and .updatedAt <= $to) | .createdAt), $to]
+         | map(fromdateiso8601) | sort | [range(1; length) as $i | .[$i] - .[$i - 1]] | max / 60 | floor
+         | "demo-smoke.yml: longest time without a passing check \(.) minute(s)"' <<<"$runs"
+     fi
+   done
+   EOF
+   ```
+
+   Every smoke run it lists by ID needs an explanation in the evidence: it did
+   not succeed, was skipped because `DEMO_SMOKE_ENABLED` was off, is still in
+   progress (an empty conclusion), succeeded only on a later attempt, which
+   hides the failed one behind the latest conclusion, or was updated after the
+   window ended. For a run with a later attempt, or one updated outside the
+   window, the row cannot say what happened inside it: read each attempt with
+   `gh run view <id> --attempt <n>` and record the ones that ran in the window.
+   The line after them is the longest stretch of the window with no passing
+   health check, counted from the window's start, between passing runs, and to
+   its end. Only a run that passed on its first attempt and finished inside the
+   window shortens it. GitHub delays and sometimes drops
+   scheduled runs; a stretch well over an hour means the demo was not shown
+   healthy for that long, and the evidence says so. Every run of the three
+   writer workflows is listed, successful ones too: each manual deployment,
+   reset or volume expansion in the window is named with its reason. GitHub
+   does not show a change an administrator made outside the workflows, so the
+   maintainer states whether there was one. A failure that needs a production
+   change to fix restarts the window after the fix. At the start and at the end
+   of the window, check both stacks and how long each public certificate remains
+   valid:
+
+   <!-- not-rehearsed: reads the public demo endpoints -->
+   ```bash
+   bash -euo pipefail <<'EOF'
+   python3 scripts/demo/stack_health.py --stack oci
+   python3 scripts/demo/stack_health.py --stack otel
+   for host in demo.jaegertracing.io jaeger.demo.jaegertracing.io hotrod.demo.jaegertracing.io \
+       opensearch.demo.jaegertracing.io shop.demo.jaegertracing.io; do
+     # Some openssl builds exit non-zero when s_client's input closes; x509 fails on an empty answer.
+     { openssl s_client -connect "$host:443" -servername "$host" </dev/null 2>/dev/null || true; } \
+       | openssl x509 -noout -enddate -checkend 1209600
+     echo "$host: certificate valid for at least 14 more days"
+   done
+   EOF
+   ```
+
+   Without `--since` these are routine checks. They show the state at that
+   moment: the public routes and pages over verified TLS, the Jaeger UI and its
+   analytics ID, Grafana database health, Dashboards status, an anonymous
+   Dashboards write that must be refused, one HotROD dispatch
+   that the check itself completes, a recent span of the stack's service and a
+   finite span-metrics bucket over the routine ten-minute rate
+   ([public health checks](helmfile-applications.md#public-health-checks)). They
+   do not show that a particular change is healthy. That proof is in the record
+   of the run that made the change, whose checks were bound to it
+   (`evidenceSince`). The loop adds the remaining lifetime of the five public
+   certificates.
+5. **Documentation and release-process rehearsal.** Each operator procedure is
+   backed in one of three ways, and the evidence names which:
+
+   | Procedure | Credential-free test or rehearsal | Production evidence for acceptance |
+   | --- | --- | --- |
+   | Daily refresh | `helmfile-deploy`; the record check of item 1 in `helmfile_deploy_test.py` | Item 1 |
+   | Reviewed chart or configuration change, schedule pause and resume | `helmfile-deploy`, PR render diff | Item 2 |
+   | Manual apply with a reviewed commit | `helmfile-deploy`; the record check of item 3 in `helmfile_deploy_test.py` | Item 3 |
+   | Ownership patches, companion install, adoption apply | `companion-adoption`, `helmfile-runbook` | The phase 6 adoption |
+   | Deployer role change and access check | `deployer-access` | Each run's **Verify the deployment identity's access** step; an administrator's `check --user` of both identities after the last role change, supplied by the maintainer |
+   | Failed or pending release, rollback, StatefulSet repair, de-adoption | `release-phases`, `helmfile-runbook` | None; the maintainer decided not to require a production walk-through ([#74](https://github.com/jaegertracing/jaeger-demo/issues/74), recorded in the migration plan) |
+   | Trace data reset | `opensearch-reset` | None required; it deletes data and needs its own approval |
+   | Volume expansion | `opensearch-expand-volume.test.sh` | None required; it runs only when the volume must grow |
+
+   The rehearsals are the directories of `scripts/demo/rehearsals/`, run by the PR
+   CI jobs on kind; the volume expansion script has a shell test instead. `helmfile-runbook` runs the marked blocks of the
+   [Helmfile adoption](cutover.md#helmfile-adoption) runbook verbatim. Every bash
+   block of this document carries a marker of the same kind
+   (`scripts/demo/runbook_blocks.py`), and `make test` fails on a block without
+   one. The two blocks marked `rehearse`, the record checks of items 1 and 3, run
+   verbatim in `scripts/demo/helmfile_deploy_test.py` against records the engine
+   writes, with cases that must fail. Each other block is marked `not-rehearsed`
+   with the reason: it dispatches a workflow, reads GitHub or the public
+   endpoints, or needs the real charts. Those are proven by the production runs
+   in the table, not by a test. A procedure with
+   neither a production run nor a walk-through is listed in the evidence as a
+   known exception, and the maintainer decides whether it blocks. For the
+   documentation itself, `make lint`, `make test` and `make validate` pass at the
+   commit under acceptance, and every command, input, variable and file path the
+   operator documents name exists at that commit.
+6. **Sign-off.** The maintainer records who accepted, when (UTC) and at which
+   commit of `main`, and ticks the phase 7 exit criteria in the migration plan.
+   An agent does not tick them. Decisions still open at that point are listed
+   with the acceptance, among them where the private operational record is kept
+   and for how long ([release record](#release-record)).
 
 No workflow deploys through the in-cluster executor, and its code and documents
 are not part of this repository. The cluster-side removal of its objects is
@@ -1014,14 +1581,15 @@ first, then:
 
 1. Dispatch **Deploy Jaeger Demo to OKE** from `main` (the workflow always runs
    `upgrade`).
-   - **Scripts engine only**, before Helmfile adoption: dispatch for the affected
-     component. The OTel sample application is `demo_stack=otel` and
+   - **Scripts engine**, on a cluster without companion releases: dispatch with
+     `engine=scripts` for the affected component. The OTel sample application is `demo_stack=otel` and
      `otel_deploy_scope=otel-demo`. OCI monitoring is `demo_stack=oci` and
      `otel_deploy_scope=monitoring`.
-   - **After Helmfile adoption**: the Helmfile engine has no component scope and
+   - **Helmfile engine**: it has no component scope and
      ignores those two inputs. Dispatch an apply of all ten releases with the
      reviewed commit; helm-diff changes only the affected releases:
 
+     <!-- not-rehearsed: dispatches a workflow on GitHub; the helmfile-deploy rehearsal runs the reconcile on kind -->
      ```bash
      gh workflow run ci-deploy-demo.yml --repo jaegertracing/jaeger-demo --ref main \
        -f engine=helmfile -f expected_config_sha="$(git rev-parse origin/main)"

@@ -7,7 +7,9 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +23,7 @@ import companion_values
 import deploy
 import helmfile_deploy as hd
 import release_phases
+import runbook_blocks
 import stack_health
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +69,9 @@ class Cluster:
             else:
                 self.releases[key]["status"] = status
         self.changes, self.state, self.calls = set(changes), state, []
+        # The key names of the Secrets an administrator created outside the releases.
+        self.secrets = {(release.split("/")[0], name): list(keys)
+                        for release, secrets in hd.REQUIRED_SECRETS.items() for name, keys in secrets}
         # The allowlisted companion objects, adopted by the reviewed ownership patches.
         self.objects = {(ns, kind, name): companion_object(ns, kind, name)
                         for ns, kinds in ALLOWLIST.items() for kind, names in kinds.items() for name in names}
@@ -115,6 +121,9 @@ class Cluster:
             return done(args)
         if args[:6] == ["kubectl", "-n", "default", "get", "configmap", deploy.STATE]:
             return done(args, json.dumps({"data": {}}) if self.state else "")
+        if args[:2] == ["kubectl", "-n"] and args[3:5] == ["get", "secret"]:
+            assert args[6:] == ["--ignore-not-found", "-o", hd.KEY_NAMES], args
+            return done(args, "".join(key + "\n" for key in self.secrets.get((args[2], args[5]), [])))
         if args[0] == "kubectl" and args[3] == "get" and args[4] in RESOURCES:
             live = self.objects.get((args[2], RESOURCES[args[4]], args[5]))
             return done(args, json.dumps(live) if live else "")
@@ -274,6 +283,25 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(self.root / "helmfile-resources.yaml.gotmpl", companion[2])
         self.assertEqual("/v/companions.json", companion[4])
         self.assertIn("sync", companion)
+        # A companion holds objects that kubectl apply created, so its upgrade forces the server-side
+        # apply conflict with that field manager (#222). Only a companion does, on apply and on sync.
+        for method in ("apply", "sync"):
+            for kind, release in (("companion", "default/demo-resources"), ("application", "default/jaeger")):
+                command = hd.helmfile_command(self.root, {"id": release, "kind": kind}, method, "/v/i.json", "/v/c.json")
+                sync, = [arg for arg in command if str(arg).startswith("--sync-args=")]
+                self.assertEqual("--sync-args=--install=false --create-namespace=false"
+                                 + (" --server-side=true --force-conflicts" if kind == "companion" else ""), sync)
+        # The first install is not forced: it must find the objects exactly as it renders them. It
+        # stores the release with server-side apply, the method a forced upgrade then names: Helm
+        # rejects --force-conflicts with client-side apply.
+        install = release_phases.install_args("default", "chart", "values.json")
+        self.assertNotIn("--force-conflicts", install)
+        self.assertIn("--server-side=true", install)
+        # A read-only diff carries no flag of a write.
+        diff = hd.release_command(self.root, {"id": "default/demo-resources", "kind": "companion"}, "diff",
+                                     "/v/i.json", "/v/c.json")
+        self.assertEqual("diff", diff[-1])
+        self.assertFalse([arg for arg in diff if "sync-args" in str(arg) or "force" in str(arg)])
         for command in (application, companion):
             text = " ".join(map(str, command))
             self.assertNotIn("rollback-on-failure", text)
@@ -332,6 +360,54 @@ class DriverTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "existing jaeger-demo-deployment-revisions"):
             self.reconcile(cluster)
         self.assertEqual([], cluster.writes())
+
+    def test_a_missing_referenced_secret_refuses_before_any_write(self):
+        for label, keys in (("absent", None), ("without its key", ["other"])):
+            cluster = Cluster(changes=APPLICATIONS)
+            if keys is None:
+                del cluster.secrets[("jaeger", "jaeger-opensearch-credentials")]
+            else:
+                cluster.secrets[("jaeger", "jaeger-opensearch-credentials")] = keys
+            with self.subTest(label), self.assertRaisesRegex(
+                    ValueError, "Secret jaeger/jaeger-opensearch-credentials is missing or has no value for the key password"):
+                self.reconcile(cluster)
+            self.assertEqual([], cluster.writes())
+            self.assertEqual("refused", self.record()["outcome"])
+
+    def test_the_secret_check_asks_for_key_names_only(self):
+        cluster = Cluster()
+        self.reconcile(cluster)
+        reads = [c for c in cluster.calls if c[:2] == ["kubectl", "-n"] and c[3:5] == ["get", "secret"]]
+        self.assertEqual([["kubectl", "-n", namespace, "get", "secret", name, "--ignore-not-found", "-o", hd.KEY_NAMES]
+                          for namespace, name in (("opensearch", "opensearch-security-certs"),
+                                                  ("opensearch", "opensearch-internal-users"),
+                                                  ("opensearch", "opensearch-operator-curl"),
+                                                  ("opensearch", "opensearch-dashboards-account"),
+                                                  ("opensearch", "opensearch-workspace-bootstrap-curl"),
+                                                  ("jaeger", "jaeger-opensearch-credentials"))], reads)
+        self.assertNotIn("json", hd.KEY_NAMES)
+        # The template tests each value for emptiness and prints key names only.
+        self.assertEqual('go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}', hd.KEY_NAMES)
+        self.assertEqual({"opensearch/opensearch", "opensearch/opensearch-dashboards", "jaeger/jaeger"},
+                         set(hd.REQUIRED_SECRETS))
+
+    def test_each_missing_opensearch_secret_or_key_refuses_before_any_write(self):
+        for release, secrets in hd.REQUIRED_SECRETS.items():
+            namespace = release.split("/")[0]
+            for name, keys in secrets:
+                for kept in ([], list(keys[1:])):
+                    cluster = Cluster(changes=APPLICATIONS)
+                    cluster.secrets[(namespace, name)] = kept
+                    absent = ", ".join(sorted(set(keys) - set(kept)))
+                    with self.subTest(name=name, kept=kept), self.assertRaisesRegex(
+                            ValueError, f"Secret {namespace}/{name} is missing or has no value for the key {absent}:"):
+                        self.reconcile(cluster)
+                    self.assertEqual([], cluster.writes())
+
+    def test_a_companion_install_reads_no_referenced_secret(self):
+        cluster = Cluster(statuses={"default/demo-resources": None})
+        self.reconcile(cluster, HELMFILE_OPERATION="install-companion", COMPANION_NAMESPACE="default")
+        self.assertEqual([], [c for c in cluster.calls if "secret" in c])
 
     # ------------------------------------------------------------ images
 
@@ -810,6 +886,103 @@ class DriverTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "not at the pinned commit"):
             hd.prepare(self.root, run=run, locked_state=locked_state, head=lambda path: "0" * 40)
         dependencies.assert_not_called()
+
+    # ------------------------------------------------------------ the documented record checks
+
+    def recorded_run(self, cluster, run_id, **env):
+        """A digest-mode reconcile whose stack evidence comes from the production checks, with the
+        record placed where the release runbook's download block puts it. Returns the error or None."""
+        self.mode("digest")
+        self.digest_inputs()
+        certificates = {ns: {"items": [{"metadata": {"name": name}, "status": {"conditions": [
+            {"type": "Ready", "status": "True"}]}}]} for ns, name in hd.expected_certificates(ROOT)}
+
+        def read(args, **kwargs):
+            return done(args, json.dumps(certificates.get(str(args[2]), {"items": []})))
+
+        production = hd.ProductionChecks(ROOT, read, health=lambda stack, since=None: {"stack": stack},
+                                         trace=lambda *versions: None, binding=lambda: ("claim", "uid", "pv"),
+                                         sleep=lambda s: None)
+
+        class Evidence:
+            """The production checks without the running-image read, which needs live Pods."""
+
+            def prepare(self, stacks, images=None):
+                production.prepare(stacks)
+
+            def verify(self, stack, since=None):
+                return production.verify(stack, since)
+
+        error = None
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                self.reconcile(cluster, Evidence(), GITHUB_RUN_ID=run_id, **env)
+            except (RuntimeError, ValueError, subprocess.CalledProcessError) as caught:
+                error = caught
+        target = self.root / f"deploy-record-{run_id}-1"
+        target.mkdir()
+        shutil.copy(self.root / hd.RECORD, target / hd.RECORD)
+        return error
+
+    def release_block(self, key, **variables):
+        """Run one rehearsed block of docs/releases.md verbatim, read from the document now."""
+        code = runbook_blocks.release_rehearsed()[key]
+        env = {name: value for name, value in os.environ.items() if name not in runbook_blocks.VARIABLES}
+        return subprocess.run(["bash", "-c", code], cwd=self.root, env=dict(env, **variables), capture_output=True,
+                              text=True)
+
+    def test_the_documented_record_checks_accept_what_the_engine_records(self):
+        # docs/releases.md marks these two blocks rehearse; this is the test that runs them.
+        self.assertEqual(("scheduled-record", "noop-record"), runbook_blocks.RELEASE_STEPS)
+        ran = []
+
+        def block(key, passes, **variables):
+            result = self.release_block(key, **variables)
+            self.assertEqual(passes, result.returncode == 0, (key, variables, result.stdout, result.stderr))
+            ran.append(key)
+            return result.stdout
+
+        # A scheduled refresh whose new snapshot changed both Jaeger releases.
+        refresh = Cluster(changes={"default/jaeger", "jaeger/jaeger"})
+        self.assertIsNone(self.recorded_run(refresh, "101", GITHUB_EVENT_NAME="schedule", EXPECTED_CONFIG_SHA=""))
+        out = block("scheduled-record", True, RUN_ID="101", RUN_ATTEMPT="1")
+        self.assertIn("default/jaeger\t4\t5\ttrue\n", out)
+        self.assertIn("default/prometheus\t4\t4\tfalse\n", out)
+        self.assertIn("Accepted on attempt 1 of run 101\n", out)
+        # It changed releases, so it is no no-op; another run ID or no attempt does not pass.
+        block("noop-record", False, RUN_ID="101", RUN_ATTEMPT="1")
+        block("scheduled-record", False, RUN_ID="102", RUN_ATTEMPT="1")
+        block("scheduled-record", False, RUN_ID="101", RUN_ATTEMPT="")
+        block("scheduled-record", False, RUN_ID="101", RUN_ATTEMPT="2")
+
+        # A manual apply that changed nothing.
+        self.assertIsNone(self.recorded_run(Cluster(), "201"))
+        out = block("noop-record", True, RUN_ID="201", RUN_ATTEMPT="1")
+        self.assertIn(f"oci\tjaeger\t{'1' * 40}\t{DIGEST}\n", out)
+        # The check's own `true`, then one row per image of the two stacks.
+        self.assertEqual(5, len(out.strip().splitlines()), out)
+        # A manual run is not the scheduled refresh.
+        block("scheduled-record", False, RUN_ID="201", RUN_ATTEMPT="1")
+
+        # A failed run's record passes neither check.
+        failed = Cluster(changes={"default/jaeger"})
+        failed.failing.add("default/jaeger")
+        self.assertIsNotNone(self.recorded_run(failed, "301", GITHUB_EVENT_NAME="schedule", EXPECTED_CONFIG_SHA=""))
+        self.assertEqual("failed", json.loads((self.root / "deploy-record-301-1" / hd.RECORD).read_text())["outcome"])
+        block("scheduled-record", False, RUN_ID="301", RUN_ATTEMPT="1")
+        block("noop-record", False, RUN_ID="301", RUN_ATTEMPT="1")
+        self.assertEqual(set(runbook_blocks.RELEASE_STEPS), set(ran))
+
+    def test_the_no_op_check_needs_the_data_claim_evidence(self):
+        # A record whose OTel checks did not compare the data claim is not accepted as the no-op.
+        self.assertIsNone(self.recorded_run(Cluster(), "401"))
+        path = self.root / "deploy-record-401-1" / hd.RECORD
+        record = json.loads(path.read_text())
+        self.assertIs(True, record["checks"]["otel"]["openSearchDataBindingUnchanged"])
+        self.assertEqual(0, self.release_block("noop-record", RUN_ID="401", RUN_ATTEMPT="1").returncode)
+        del record["checks"]["otel"]["openSearchDataBindingUnchanged"]
+        path.write_text(json.dumps(record))
+        self.assertNotEqual(0, self.release_block("noop-record", RUN_ID="401", RUN_ATTEMPT="1").returncode)
 
     # ------------------------------------------------------------ production checks
 

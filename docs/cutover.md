@@ -3,8 +3,12 @@
 
 # Hosted-demo ownership handover
 
-This runbook describes the Stage 1 script handover. It is not evidence that
-production has migrated. [MIGRATION.md](MIGRATION.md) tracks the phase exits;
+This runbook holds two things. The Stage 1 script handover, up to
+[Helmfile adoption](#helmfile-adoption), is complete and kept as the record of how
+it was done. Helmfile adoption and what follows it (recovery of a failed or
+pending release, rollback, StatefulSet repair, de-adoption, incidents and
+escalation) are the operating procedures. Neither part is evidence of production
+state. [MIGRATION.md](MIGRATION.md) tracks the phase exits;
 [releases.md](releases.md) defines the deployment record and verification contract.
 
 The agent prepares and executes accepted work. Human verification is required for
@@ -174,8 +178,8 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    disposition and retain the tested independent recovery route.
 5. Enable the new manual deployment path if GitHub has disabled it. Dispatch only
    the reviewed inputs from main. Transfer the OCI demo first, verify it, then
-   transfer the OTel demo in a separate run. Use `otel_deploy_scope=jaeger` and
-   each stack's existing Jaeger/HotROD commit tags. The workflow always runs
+   transfer the OTel demo in a separate run. Use `engine=scripts`,
+   `otel_deploy_scope=jaeger` and each stack's existing Jaeger/HotROD commit tags. The workflow always runs
    `upgrade`. The stacks may run different image versions; one `demo_stack=all` invocation shares
    image inputs and cannot preserve those differences. Supply the full configuration SHA in
    `expected_config_sha`; the workflow fails before OKE setup if main has changed.
@@ -191,7 +195,7 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    : "${oci_jaeger_tag:?Set the existing OCI Jaeger commit tag}"
    : "${oci_hotrod_tag:?Set the existing OCI HotROD commit tag}"
    gh workflow run ci-deploy-demo.yml --repo jaegertracing/jaeger-demo --ref main \
-     -f "expected_config_sha=$config_sha" \
+     -f "expected_config_sha=$config_sha" -f engine=scripts \
      -f demo_stack=oci -f otel_deploy_scope=jaeger \
      -f "jaeger_image_tag=$oci_jaeger_tag" -f "hotrod_image_tag=$oci_hotrod_tag"
    ```
@@ -204,7 +208,7 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    : "${otel_jaeger_tag:?Set the existing OTel Jaeger commit tag}"
    : "${otel_hotrod_tag:?Set the existing OTel HotROD commit tag}"
    gh workflow run ci-deploy-demo.yml --repo jaegertracing/jaeger-demo --ref main \
-     -f "expected_config_sha=$config_sha" \
+     -f "expected_config_sha=$config_sha" -f engine=scripts \
      -f demo_stack=otel -f otel_deploy_scope=jaeger \
      -f "jaeger_image_tag=$otel_jaeger_tag" -f "hotrod_image_tag=$otel_hotrod_tag"
    ```
@@ -220,7 +224,7 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    extracted scripts retain unconditional generator restarts and OTel HotROD
    Deployment replacement; review those expected effects rather than claiming this
    script handover preserves all pod or Deployment identities. Unchanged identity
-   and pod-template adoption tests belong to the later Helmfile transition.
+   and pod-template adoption tests belong to [Helmfile adoption](#helmfile-adoption).
 7. Keep the daily script schedule disabled after the two manual runs. Their success
    verifies only the selected Jaeger components, not the schedule's selection or
    permissions. Obtain the separate scope/access decision described below before
@@ -427,8 +431,8 @@ The invariants hold throughout:
   scripts `kubectl apply` the supplemental objects that the companions then own.
   `deploy.py` reads the releases of the four namespaces before its first write
   and stops, naming each namespace that holds a `demo-resources` release, on a
-  manual dispatch that leaves `engine` at its default and on a scheduled run
-  alike ([the engine switch](releases.md#the-engine-switch)). Until the schedule
+  manual dispatch with `engine=scripts` and on a scheduled run alike
+  ([the engine switch](releases.md#the-engine-switch)). Until the schedule
   switches to Helmfile, keep it paused: a scheduled run would only be refused.
   Plan the `mode: digest` pull request to follow adoption closely, because there
   is no daily refresh in between.
@@ -1526,5 +1530,6 @@ no longer exists.
 Verified initial adoption unlocks guarded automation. Final acceptance requires
 successful scheduled refresh and reviewed Renovate chart update, a healthy no-op
 apply, at least 24 hours of observation, and verified documentation/release
-procedures. Post-adoption refactors then merge before core assets and legacy
-fingerprint state are retired.
+procedures; the [final acceptance checklist](releases.md#final-acceptance-checklist)
+says what counts for each and how to check it. Post-adoption refactors then merge
+before core assets and legacy fingerprint state are retired.

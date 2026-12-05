@@ -82,8 +82,24 @@ HELM_OVERRIDES = ("HELM_KUBECONTEXT", "HELM_NAMESPACE", "HELM_KUBETOKEN", "HELM_
 # Every release runs alone, upgrades in place and never installs or creates a namespace. Values
 # come only from the state, so --reset-values drops anything an earlier writer set by hand. There
 # is no global --rollback-on-failure: each release's own atomic setting applies.
-FLAGS = ["--concurrency", "1", "--reset-values", "--sync-args=--install=false --create-namespace=false",
-         "--diff-args=--allow-unreleased=false", "--suppress-secrets", "--suppress-diff"]
+SYNC_ARGS = "--install=false --create-namespace=false"
+# The deploy scripts created the supplemental objects with kubectl apply, so the field manager
+# kubectl-client-side-apply owns their fields. A companion release is stored with server-side
+# apply, where changing a field another manager owns is a conflict unless it is forced: the first
+# changed generator image failed every run that way (#222). The reviewed manifest is the whole
+# desired state of these objects, so a companion upgrade forces the conflict and Helm takes
+# ownership of each field it sets. It names --server-side=true, the method the first install
+# stores, because Helm rejects --force-conflicts when its default, auto, resolves to client-side
+# apply. An application release keeps Helm's defaults.
+COMPANION_SYNC_ARGS = SYNC_ARGS + " --server-side=true --force-conflicts"
+
+
+def flags(kind):
+    sync = COMPANION_SYNC_ARGS if kind == "companion" else SYNC_ARGS
+    return ["--concurrency", "1", "--reset-values", "--sync-args=" + sync,
+            "--diff-args=--allow-unreleased=false", "--suppress-secrets", "--suppress-diff"]
+
+
 WORKLOADS = {"jaeger": "jaeger", "hotrod": "jaeger-hotrod"}
 GENERATOR = {"oci": "default", "otel": "jaeger"}
 OCI_ROLLOUTS = (("default", "deployment", "jaeger"), ("default", "deployment", "jaeger-hotrod"),
@@ -451,14 +467,19 @@ def resolve_values(mode, root, head, run, live_images, env):
 
 # ---------------------------------------------------------------- Helm state
 
-def helmfile_command(root, row, method, values, companions):
+def release_command(root, row, method, values, companions):
+    """The Helmfile command that selects one release, without the flags of a write."""
     ns, name = row["id"].split("/")
     if row["kind"] == "companion":
         state, state_values = Path(root) / COMPANIONS, companions
     else:
         state, state_values = Path(root) / APPLICATIONS, values
     return ["helmfile", "-f", state, "--state-values-file", state_values, "-l", f"namespace={ns},name={name}",
-            "--skip-deps", method, *FLAGS]
+            "--skip-deps", method]
+
+
+def helmfile_command(root, row, method, values, companions):
+    return release_command(root, row, method, values, companions) + flags(row["kind"])
 
 
 def history(run, key):
@@ -516,6 +537,31 @@ def companion_preflight(run, namespace):
                     "apply the ownership patches first (docs/cutover.md)")
 
 
+# Secrets an administrator creates outside Git and a release only references
+# (docs/releases.md#opensearch-credentials). A Pod that names a missing one cannot start.
+REQUIRED_SECRETS = {
+    "opensearch/opensearch": (("opensearch-security-certs", ("root-ca.pem", "node.pem", "node-key.pem")),
+                              ("opensearch-internal-users", ("internal_users.yml",)),
+                              ("opensearch-operator-curl", ("curlrc",))),
+    "opensearch/opensearch-dashboards": (("opensearch-dashboards-account", ("username", "password", "cookie")),
+                                         ("opensearch-workspace-bootstrap-curl", ("curlrc",))),
+    "jaeger/jaeger": (("jaeger-opensearch-credentials", ("password",)),),
+}
+KEY_NAMES = 'go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}'
+
+
+def required_secrets(run, rows):
+    """Refuse while a referenced Secret, a key of it or the key's value is absent. Prints key names, never a value."""
+    for row in rows:
+        namespace = row["id"].split("/")[0]
+        for name, keys in REQUIRED_SECRETS.get(row["id"], ()):
+            found = run(["kubectl", "-n", namespace, "get", "secret", name, "--ignore-not-found", "-o", KEY_NAMES],
+                        capture=True).stdout.split()
+            absent = sorted(set(keys) - set(found))
+            require(not absent, f"Secret {namespace}/{name} is missing or has no value for the key {', '.join(absent)}: "
+                    "create it before deploying (docs/releases.md#opensearch-credentials)")
+
+
 def unlisted_releases(rows, found, run):
     """Helm 4's default listing omits a release in the unknown state. Read every other release by name:
     {key: history entry} for the present ones, None for the absent ones."""
@@ -530,7 +576,7 @@ def live_diff_gate(run, root, rows, values, companions):
     values, stays out of the log: only the exit status counts.
     """
     for row in rows:
-        command = helmfile_command(root, row, "diff", values, companions)[:-len(FLAGS)]
+        command = release_command(root, row, "diff", values, companions)
         command += ["--concurrency", "1", "--reset-values", "--diff-args=--allow-unreleased=false",
                     "--suppress-secrets", "--detailed-exitcode"]
         code = run(command, check=False, capture=True, cwd=root).returncode
@@ -759,6 +805,7 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
             state = run(["kubectl", "-n", "default", "get", "configmap", deploy.STATE, "--ignore-not-found",
                          "-o", "json"], capture=True).stdout
             require(state.strip(), f"The Helmfile engine requires the existing {deploy.STATE} ConfigMap")
+            required_secrets(run, rows)
         found = listings(run)
         if operation == "install-companion":
             pending = sorted(key for key, entry in listed_releases(found).items() if entry["status"].startswith("pending"))
@@ -932,7 +979,7 @@ def diff(env, root=ROOT, run=run_command, live_images=None, verify_charts=verify
     (work / COMPANION_VALUES).write_text(json.dumps(companion_values.source_values(root), indent=2, sort_keys=True))
     results = {}
     for row in release_rows(root):
-        command = helmfile_command(root, row, "diff", values, work / COMPANION_VALUES)[:-len(FLAGS)]
+        command = release_command(root, row, "diff", values, work / COMPANION_VALUES)
         command += ["--concurrency", "1", "--reset-values", "--diff-args=--allow-unreleased=false",
                     "--suppress-secrets", "--detailed-exitcode", "--context", "3"]
         code = run(command, check=False, cwd=root).returncode

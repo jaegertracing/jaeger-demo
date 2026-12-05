@@ -53,8 +53,10 @@ ROLE_REFS = {
 # them with a label-selected list, so these are Secret verbs in each of the four release
 # namespaces, which hold an application release and a demo-resources companion each. The
 # objects themselves come from the inventory, which chart_objects.py keeps equal to both
-# renders, with the verbs of APPLY_METHODS. Upgrades pass no --server-side flag; only the
-# first companion install does.
+# renders, with the verbs of APPLY_METHODS. An application upgrade passes no --server-side
+# flag. The first companion install passes --server-side=true, and a companion upgrade passes
+# it with --force-conflicts (#222): the same apply patch with its force parameter set, which
+# asks for no further verb.
 # Both identities run every row but the first companion install: the scheduled one once
 # DEMO_DEPLOY_ENGINE=helmfile. The deploy driver (#73) refuses a companion install on a
 # schedule, so that row is the manual identity's only.
@@ -73,15 +75,17 @@ HELMFILE_COMMANDS = (
     HelmfileCommand("helmfile apply|sync --install=false --reset-values", "release_phases.run reconcile",
                     ("list", "get", "create", "update", "delete"), BOTH, "writes the new revision, marks the previous "
                     "one superseded, reads a revision by name to roll back on failure and deletes revisions beyond "
-                    "historyMax"),
+                    "historyMax; for a companion release the sync arguments add --server-side=true "
+                    "--force-conflicts, which changes how its objects are patched and none of these Secret verbs"),
     HelmfileCommand("helm install demo-resources --server-side=true --wait=legacy --create-namespace=false",
                     "release_phases.install_args", ("list", "create", "update"), ("manual",),
                     "checks that the name is unused, writes revision 1 and records its status"),
 )
 # Helm 4.3.2 upgrades default to --server-side=auto: a release keeps the apply method its last
 # revision was stored with. The script path's releases were stored either way (Helm 3 and
-# client-side upgrades, and the server-side ones since), and neither helmfile.yaml nor the
-# Helmfile path changes that, so both methods must work on every object a release holds.
+# client-side upgrades, and the server-side ones since), and for the six application releases
+# neither helmfile.yaml nor the Helmfile path changes that, so both methods must work on
+# every object a release holds. A companion release is always server-side.
 # Each method reads the live object first; what else it asks of an object:
 APPLY_METHODS = {
     # A strategic merge or merge patch of an existing object, a POST create of a new one.
@@ -190,6 +194,19 @@ def script_requests(identity):
     return requests
 
 
+# Secrets the Helmfile path reads by name before its first write: helmfile_deploy.required_secrets
+# asks for the key names of each Secret a release references and an administrator creates outside
+# the releases, with `kubectl get secret <name> -n <namespace> -o go-template=<key names>`. Both
+# identities run it on every apply. The rule that reaches the release records already allows it.
+NAMED_SECRET_READS = (("opensearch", "opensearch-security-certs"), ("opensearch", "opensearch-internal-users"),
+                      ("opensearch", "opensearch-operator-curl"), ("opensearch", "opensearch-dashboards-account"),
+                      ("opensearch", "opensearch-workspace-bootstrap-curl"), ("jaeger", "jaeger-opensearch-credentials"))
+
+
+def named_secret_requests():
+    return [Request(namespace, "", "secrets", "get", name) for namespace, name in NAMED_SECRET_READS]
+
+
 def helmfile_requests(identity):
     """What each Helmfile path command that `identity` runs needs beyond the objects: {command: [Request]}."""
     return {row.command: [Request(namespace, "", "secrets", verb, "") for namespace in RELEASE_NAMESPACES
@@ -218,7 +235,7 @@ def retired_requests():
 def required(identity, inventory=INVENTORY):
     records = json.loads(Path(inventory).read_text())["records"]
     helmfile = {request for requests in helmfile_requests(identity).values() for request in requests}
-    return sorted(set(chart_requests(records)) | set(script_requests(identity)) | helmfile)
+    return sorted(set(chart_requests(records)) | set(script_requests(identity)) | helmfile | set(named_secret_requests()))
 
 
 def denied(identity):

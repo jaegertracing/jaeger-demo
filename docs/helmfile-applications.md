@@ -15,6 +15,34 @@
 
 The chart pins match the extracted deployment scripts. Helmfile installs only archives whose SHA-256 equals `scripts/demo/chart-archives.lock.json`: `python3 scripts/demo/chart_archives.py state .tools/chart-archives` derives the ignored `.helmfile-locked.yaml` from `helmfile.yaml`, replacing only each repository `chart:` with the verified local archive and dropping `repositories:`. Use `-f .helmfile-locked.yaml` to render or apply the locked charts; an archive with another digest is refused and deleted. Both Jaeger releases use the Git revision declared in `scripts/demo/jaeger-chart.sh`, plus its chart's locked dependencies. The state reads the existing Jaeger config and UI files with Helm's `--set-file` handling. Both Jaeger releases retain atomic upgrades. OpenSearch and Dashboards retain their non-atomic upgrade behavior and existing namespace and storage settings.
 
+## Labels, selectors and order
+
+Each release carries a `stack` and a `component` label, and `needs` orders the
+applications within a stack:
+
+| Release | `stack` | `component` | `needs` |
+| --- | --- | --- | --- |
+| `default/prometheus` | `oci` | `monitoring` | None |
+| `default/jaeger` | `oci` | `jaeger` | `default/prometheus` |
+| `opensearch/opensearch` | `otel` | `opensearch` | None |
+| `opensearch/opensearch-dashboards` | `otel` | `opensearch` | `opensearch/opensearch` |
+| `jaeger/jaeger` | `otel` | `jaeger` | `opensearch/opensearch` |
+| `otel-demo/otel-demo` | `otel` | `otel-demo` | `jaeger/jaeger` |
+| `demo-resources` in `default` | `oci` | `demo-resources` | None |
+| `demo-resources` in `jaeger`, `opensearch`, `otel-demo` | `otel` | `demo-resources` | None |
+
+The first six are in `helmfile.yaml`, the companions in
+`helmfile-resources.yaml.gotmpl`. `scripts/demo/helmfile_selection.py --stack <stack>
+--component <component>` prints a component's releases with their prerequisites in
+dependency order, and the matching `--selector stack=<stack>,component=<component>`
+with `--include-transitive-needs` renders them, as below. A selection is for
+rendering and review. A deployment does not take one: every run of the Helmfile
+engine applies all ten releases, the OCI stack first and each stack's companions
+after its applications, and helm-diff decides which ones change
+([what a Helmfile run does](releases.md#what-a-helmfile-run-does);
+[#206](https://github.com/jaegertracing/jaeger-demo/issues/206) records the
+decision on component-scoped deployments).
+
 ## Render a component
 
 Run the following from the repository root with the pinned tools on `PATH`, a private Helm cache and an empty kubeconfig. Preparing charts requires access to public chart repositories.
@@ -80,7 +108,7 @@ The command makes only `GET` requests, through a local `kubectl proxy` that reje
 
 ## Live drift report
 
-`scripts/demo/live_drift.py` compares every object the Helmfile render would own with the live object of the same identity. The render is the six application releases of `helmfile.yaml` with `--include-crds` (the monitoring chart's ten CRDs and its twelve hooks included) and the four `demo-resources` companion releases of `helmfile-resources.yaml.gotmpl`: 220 application objects and 12 supplemental objects at the current pins. It renders with the image repository, tag and pull policy that the Jaeger and HotROD Deployments of both stacks run, read with the `--stack` checks above, because adoption must not change them. Every other render input comes from the checkout, so run it from a clean checkout of the commit under review. It refuses a checkout with any untracked file, so write the report outside it. The render pulls the pinned charts from their public repositories, not from the lock-verified archives that `make validate` renders since [#146](https://github.com/jaegertracing/jaeger-demo/pull/146).
+`scripts/demo/live_drift.py` compares every object the Helmfile render would own with the live object of the same identity. The render is the six application releases of `helmfile.yaml` with `--include-crds` (the monitoring chart's ten CRDs and its twelve hooks included) and the four `demo-resources` companion releases of `helmfile-resources.yaml.gotmpl`: 222 application objects and 12 supplemental objects at the current pins. It renders with the image repository, tag and pull policy that the Jaeger and HotROD Deployments of both stacks run, read with the `--stack` checks above, because adoption must not change them. Every other render input comes from the checkout, so run it from a clean checkout of the commit under review. It refuses a checkout with any untracked file, so write the report outside it. The render pulls the pinned charts from their public repositories, not from the lock-verified archives that `make validate` renders since [#146](https://github.com/jaegertracing/jaeger-demo/pull/146).
 
 Run it in Cloud Shell, first with the administrator kubeconfig. Once `ops/rbac/deployer.yaml` from the same commit is applied ([deployer access](deployer-access.md)), run it again as the deployer identity with that identity's kubeconfig and context. The deployer role reads every rendered identity: the objects in the four release namespaces, the named cluster-scoped objects, and the ten monitoring CRDs by name. Python 3 with PyYAML, `kubectl`, and public network access to the chart repositories and Docker Hub are required. The render runs its helper scripts with a reduced environment that keeps only `PATH` and `HOME`, so `PYTHONPATH` does not reach them: PyYAML must be installed for the interpreter itself. Unset `PYTHONPATH` first, or the virtual environment's `pip` can find another copy there and install nothing. Cloud Shell has no PyYAML, so the commands below install the repository's pin into a private virtual environment and run both scripts with its interpreter. Without it the report fails with only `ValueError` on standard error.
 
@@ -127,11 +155,37 @@ Normalization drops `status`, the server-managed metadata (`uid`, `resourceVersi
 
 Anything else is unexplained, including foreign, partial or missing Helm ownership, an unknown field, a selector, a finalizer or owner reference, a terminating object, and any ConfigMap or Secret content. A new reason needs a reviewed change to `REASONS` and its tests.
 
+### Investigating drift after adoption
+
+Run the report again when a no-op apply reports a change that no merge explains,
+after a manual change to the cluster, and before automation resumes after an
+incident ([incidents and escalation](cutover.md#incidents-and-escalation)). Run
+it as the deployer identity from the
+[operator shell](cutover.md#operator-shell), at the commit `main` deploys.
+
+- After adoption every object is `identical` or `explained`, and none is
+  `companion-unadopted`.
+- For an `unexplained` object, read its `unexplainedFields`, then find who wrote
+  those fields with `kubectl get <kind> <name> -n <namespace> --show-managed-fields
+  -o json`. That output holds field values, so keep it out of issues, pull
+  requests and logs.
+- Resolve it one of three ways. Change the values in a reviewed pull request so
+  that the render matches what should run. Or have an administrator remove a
+  manual change with an approved patch. Or, only for a field that a controller or
+  the API server writes, add a reason code with its tests.
+- A `missing` object is one the render expects and the cluster lacks. Do not
+  recreate it by hand, and do not expect the next apply to: helm-diff compares
+  the render with the release's stored manifest, not with the live objects, so a
+  release whose stored manifest still lists the object can show no change and be
+  skipped. Explain the absence first. The repair is a separately approved action
+  on the affected release, followed by another report that finds nothing
+  missing.
+
 `scripts/demo/live_drift_test.py` runs the comparison without credentials against the sanitized fixture in `scripts/demo/testdata/live-drift`: `rendered.yaml` holds rendered objects by release, `live.yaml` holds live objects by identity (`null` for a 404) and `expected.yaml` holds each identity's class, reasons and unexplained fields. Every UID, address and secret in it is fake.
 
 ## Public health checks
 
-Run `python3 scripts/demo/stack_health.py --stack oci` or `--stack otel` to check the Jaeger UI and its configured analytics ID, the stack's HTTPS routes, current frontend or checkout traces, and finite p95 latency in a completed SPM bucket with positive calls. Calls and latency use the same UTC end time and must have matching sample timestamps. The OCI check also inspects Grafana database health. The OTel check verifies Dashboards status and the storefront. The output contains service names, freshness and aggregate metrics. A controlled write/read and cluster rollout checks are additional release gates.
+Run `python3 scripts/demo/stack_health.py --stack oci` or `--stack otel` to check the Jaeger UI and its configured analytics ID, the stack's HTTPS routes, current frontend or checkout traces, and finite p95 latency in a completed SPM bucket with positive calls. Calls and latency use the same UTC end time and must have matching sample timestamps. The OCI check also inspects Grafana database health. The OTel check verifies Dashboards status and the storefront, signs in to the public Dashboards as the anonymous visitor and requires OpenSearch to refuse a saved-object write from that session. The output contains service names, freshness and aggregate metrics. A controlled write/read and cluster rollout checks are additional release gates.
 
 Each check also completes one HotROD dispatch itself, which must name a driver: `https://demo.jaegertracing.io/hotrod/dispatch?customer=123` on the OCI stack and `https://hotrod.demo.jaegertracing.io/dispatch?customer=123` on the OTel stack. Everything else it reads is existing traffic, and on the OCI stack that traffic cannot show that a dispatch works: the kubelet's probes of `/hotrod` are `frontend` server spans, so the span and the bucket stay healthy while dispatches hang, and the HotROD page is the probes' own path. The OTel stack is judged by `checkout`, which says nothing about its HotROD. The output's `functionalRequestCompleted` is `true` when the dispatch completed ([#171](https://github.com/jaegertracing/jaeger-demo/issues/171)).
 

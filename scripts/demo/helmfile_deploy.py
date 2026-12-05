@@ -101,7 +101,6 @@ def flags(kind):
 
 
 WORKLOADS = {"jaeger": "jaeger", "hotrod": "jaeger-hotrod"}
-GENERATOR = {"oci": "default", "otel": "jaeger"}
 OCI_ROLLOUTS = (("default", "deployment", "jaeger"), ("default", "deployment", "jaeger-hotrod"),
                 ("default", "deployment", "trace-generator"), ("default", "deployment", "prometheus-grafana"))
 OTEL_ROLLOUTS = (("opensearch", "statefulset", "opensearch-cluster-single"),
@@ -122,7 +121,7 @@ FAILURES = {"guards": "Reading the configuration failed", "charts": "Verifying t
             "images": "Reading the image values failed", "read": "Reading the release state failed",
             "adoption": "The adoption no-op check could not be completed",
             "reconcile": "The Helm or Helmfile command for this release failed",
-            "restart": "Restarting the trace generator failed", "verify": "The stack checks failed",
+            "verify": "The stack checks failed",
             "fingerprints": "Recording the component fingerprints failed"}
 
 
@@ -359,7 +358,7 @@ def record_gate_failure(env, root, gate):
     record = {"engine": "helmfile", "event": env.get("GITHUB_EVENT_NAME"), "run": env.get("GITHUB_RUN_ID"),
               "outcome": "refused", "imageMode": "digest", "configCommit": gate.get("configCommit"),
               "coreMain": gate.get("coreMain"), "imageGate": gate,
-              "releases": [], "verifiedStacks": [], "checks": {}, "fingerprints": [], "generatorRestarts": [],
+              "releases": [], "verifiedStacks": [], "checks": {}, "fingerprints": [],
               "evidenceSince": {},
               "error": {"operation": "images", "release": None, "stack": gate.get("rejectedStack"), "type": gate["type"],
                         "message": "The Jaeger configuration gate rejected the candidate images"}}
@@ -765,7 +764,7 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
     record_path.unlink(missing_ok=True)
     record = {"engine": "helmfile", "event": env.get("GITHUB_EVENT_NAME"), "run": env.get("GITHUB_RUN_ID"),
               "outcome": "refused", "releases": [], "verifiedStacks": [], "checks": {}, "fingerprints": [],
-              "generatorRestarts": [], "evidenceSince": {}}
+              "evidenceSince": {}}
     clock = clock or (lambda: datetime.now(timezone.utc))
     stage = {"operation": "guards", "release": None, "stack": None}
     wrote = []
@@ -842,10 +841,6 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
             record["releases"].append(entries[row["id"]])
         checks = checks or ProductionChecks(root, run, sleep=sleep, clock=clock)
         checks.prepare({release_phases.stack_of(row["id"]) for row in rows} | {"oci"}, images=expected)
-        # Adoption must not change a pod template: the generator restart is for applies in digest
-        # mode only, the routine deployments after adoption (parity with the scripts until #2).
-        restart = operation == "apply" and mode == "digest"
-
         def reconcile_one(row, method):
             entry = entries[row["id"]]
             entry["method"] = method
@@ -877,15 +872,9 @@ def reconcile(env, *, root=ROOT, run=run_command, checks=None, live_images=None,
         def verify_stack(stack):
             print(f"::group::Verify {stack}", flush=True)
             try:
-                if restart:
-                    # Before the checks, so they exercise the restarted generator.
-                    stage.update(operation="restart", release=None, stack=stack)
-                    ns = GENERATOR[stack]
-                    run(["kubectl", "-n", ns, "rollout", "restart", "deployment/trace-generator"])
-                    run(["kubectl", "-n", ns, "rollout", "status", "deployment/trace-generator", "--timeout=5m"])
-                    record["generatorRestarts"].append(stack)
                 stage.update(operation="verify", release=None, stack=stack)
-                # Every write to the stack, and its generator restart, happened before this. Recorded
+                # Every write to the stack happened before this. Nothing restarts the trace generator:
+                # it rolls with its companion release when its script checksum changes. Recorded
                 # before the checks start, so a failed verification keeps the bound it failed against.
                 since = clock()
                 record["evidenceSince"][stack] = since.isoformat()

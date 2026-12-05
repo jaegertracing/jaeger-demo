@@ -240,7 +240,8 @@ echo "🔎 Step 6: Verifying rollout status..."
 if deploy_jaeger; then
   kubectl rollout status deployment/jaeger --timeout=5m
   kubectl rollout status deployment/jaeger-hotrod --timeout=5m
-  kubectl rollout restart deployment/trace-generator
+  # The generator rolls only when its pod template changed, which a changed script does
+  # through the checksum/trace-script annotation in load-generator.yaml.
   kubectl rollout status deployment/trace-generator --timeout=5m
 fi
 if deploy_monitoring; then

@@ -29,7 +29,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: demo-apply
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The expansion step stops at 55m, 5m after the script's own 50m wait, which
+    # leaves 20m for setup, the 10m access check and the failure notification.
+    timeout-minutes: 75
 
     steps:
     - name: Checkout demo configuration
@@ -82,7 +84,9 @@ jobs:
         OCI_CLI_REGION: ${{ secrets.OCI_CLI_REGION }}
       run: python scripts/demo/deployer_access.py check --self --identity manual
 
+    # Stop inside the job limit so the notification still runs.
     - name: Expand and verify the OpenSearch volume
+      timeout-minutes: 55
       env:
         OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
         OCI_CLI_TENANCY: ${{ secrets.OCI_CLI_TENANCY }}
@@ -90,3 +94,25 @@ jobs:
         OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CLI_KEY_CONTENT }}
         OCI_CLI_REGION: ${{ secrets.OCI_CLI_REGION }}
       run: bash examples/otel-demo/opensearch-expand-volume.sh
+
+    # A cancelled or timed-out job is not a failure() and would otherwise end silently.
+    - name: Send detailed Slack notification on failure
+      if: failure() || cancelled()
+      uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+      env:
+        SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+        SLACK_CHANNEL: '#jaeger-operations'
+        SLACK_COLOR: danger
+        SLACK_USERNAME: 'Jaeger CI Bot'
+        SLACK_ICON_EMOJI: ':warning:'
+        SLACK_TITLE: '🚨 OpenSearch Volume Expansion Failed'
+        SLACK_MESSAGE: |
+          *Repository:* ${{ github.repository }}
+          *Workflow:* ${{ github.workflow }}
+          *Run ID:* ${{ github.run_id }}
+          *Status:* ${{ job.status }}
+          *Trigger:* ${{ github.event_name }}
+          *Actor:* ${{ github.actor }}
+
+          <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|🔗 View Failed Run>
+        SLACK_FOOTER: 'Jaeger CI/CD Pipeline'

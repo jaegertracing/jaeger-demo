@@ -46,7 +46,9 @@ jobs:
     runs-on: ubuntu-latest
     # One short request per index, a Jaeger rollout of up to 10m and a trace check
     # of about 2m. The limit keeps a hung run from holding the concurrency group.
-    timeout-minutes: 45
+    # The reset step stops at 30m, which leaves 20m for setup, the 10m access
+    # check and the failure notification.
+    timeout-minutes: 50
     env:
       # The inputs reach the script as data, never as part of a command line.
       RESET_OPERATION: ${{ inputs.operation }}
@@ -107,7 +109,9 @@ jobs:
         OCI_CLI_REGION: ${{ secrets.OCI_CLI_REGION }}
       run: python scripts/demo/deployer_access.py check --self --identity manual
 
+    # Stop inside the job limit so the notification still runs.
     - name: List or reset the Jaeger trace indices
+      timeout-minutes: 30
       env:
         OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
         OCI_CLI_TENANCY: ${{ secrets.OCI_CLI_TENANCY }}
@@ -115,3 +119,26 @@ jobs:
         OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CLI_KEY_CONTENT }}
         OCI_CLI_REGION: ${{ secrets.OCI_CLI_REGION }}
       run: python3 scripts/demo/opensearch_reset.py "$RESET_OPERATION" --acknowledge "$RESET_ACKNOWLEDGMENT"
+
+    # A cancelled or timed-out job is not a failure() and would otherwise end silently.
+    - name: Send detailed Slack notification on failure
+      if: failure() || cancelled()
+      uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+      env:
+        SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+        SLACK_CHANNEL: '#jaeger-operations'
+        SLACK_COLOR: danger
+        SLACK_USERNAME: 'Jaeger CI Bot'
+        SLACK_ICON_EMOJI: ':warning:'
+        SLACK_TITLE: '🚨 OpenSearch Trace Reset Failed'
+        SLACK_MESSAGE: |
+          *Repository:* ${{ github.repository }}
+          *Workflow:* ${{ github.workflow }}
+          *Run ID:* ${{ github.run_id }}
+          *Status:* ${{ job.status }}
+          *Operation:* ${{ inputs.operation }}
+          *Trigger:* ${{ github.event_name }}
+          *Actor:* ${{ github.actor }}
+
+          <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|🔗 View Failed Run>
+        SLACK_FOOTER: 'Jaeger CI/CD Pipeline'

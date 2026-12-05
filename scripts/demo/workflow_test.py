@@ -566,7 +566,8 @@ class WorkflowTests(unittest.TestCase):
         names = [step['name'] for step in job['steps']]
         self.assertEqual(['Checkout demo configuration', 'Check the request before any cluster access',
                           'Install the hash-verified OCI CLI', 'Configure kubectl with OKE', 'Verify OCI CLI version',
-                          "Verify the deployment identity's access", 'List or reset the Jaeger trace indices'], names)
+                          "Verify the deployment identity's access", 'List or reset the Jaeger trace indices',
+                          'Send detailed Slack notification on failure'], names)
         self.assertEqual(command + ' --validate-only', runs[1])
         self.assertEqual(command, runs[6])
         # The acknowledgment is checked before the API key reaches any step.
@@ -687,6 +688,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(step_limit, 300)
         self.assertGreaterEqual(job_limit - step_limit, 30)
         self.assertLess(job_limit, 360)
+
+    def test_unsuccessful_maintenance_runs_notify_and_their_long_step_stops_inside_the_job_limit(self):
+        header = '    - name: Send detailed Slack notification on failure\n'
+        deploy = (WORKFLOWS / 'ci-deploy-demo.yml').read_text().split(header)[1]
+        shared = [line for line in deploy.splitlines()
+                  if not line.startswith(('        SLACK_TITLE:', '          *'))]
+        for filename, job, long_step, title in (
+                ('ci-opensearch-reset.yml', 'reset', 'List or reset the Jaeger trace indices',
+                 'OpenSearch Trace Reset Failed'),
+                ('ci-opensearch-volume-expand.yml', 'expand', 'Expand and verify the OpenSearch volume',
+                 'OpenSearch Volume Expansion Failed')):
+            with self.subTest(workflow=filename):
+                source = (WORKFLOWS / filename).read_text()
+                steps = yaml.safe_load(source)['jobs'][job]['steps']
+                # The writer job ends with the notification, which follows the deploy job's step.
+                self.assertEqual('Send detailed Slack notification on failure', steps[-1]['name'])
+                self.assertEqual(1, source.count(header))
+                notify = source.split(header)[1]
+                self.assertEqual(shared, [line for line in notify.splitlines()
+                                          if not line.startswith(('        SLACK_TITLE:', '          *'))])
+                self.assertIn(title, steps[-1]['env']['SLACK_TITLE'])
+                message = steps[-1]['env']['SLACK_MESSAGE']
+                for field in ('*Status:* ${{ job.status }}', '*Trigger:* ${{ github.event_name }}',
+                              '*Run ID:* ${{ github.run_id }}'):
+                    self.assertIn(field, message)
+                self.assertNotIn('acknowledgment', message)
+                # The long step stops early enough for setup, the access check and the notification.
+                job_limit = yaml.safe_load(source)['jobs'][job]['timeout-minutes']
+                limits = {step['name']: step.get('timeout-minutes') for step in steps}
+                self.assertIsNotNone(limits[long_step])
+                self.assertEqual(10, limits["Verify the deployment identity's access"])
+                self.assertGreaterEqual(job_limit - limits[long_step] - 10, 10)
 
     def test_adoption_job_runs_the_release_phases_rehearsal_on_a_cluster_created_after_the_adoption_one(self):
         job = yaml.safe_load((WORKFLOWS / 'ci.yml').read_text())['jobs']['adoption']

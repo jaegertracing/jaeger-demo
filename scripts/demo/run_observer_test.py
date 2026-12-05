@@ -20,6 +20,8 @@ SOURCE = (WORKFLOWS / 'demo-run-observer.yml').read_text()
 OBSERVER = yaml.safe_load(SOURCE)
 DEPLOY = (WORKFLOWS / 'ci-deploy-demo.yml').read_text()
 SMOKE = (WORKFLOWS / 'demo-smoke.yml').read_text()
+RESET = (WORKFLOWS / 'ci-opensearch-reset.yml').read_text()
+EXPAND = (WORKFLOWS / 'ci-opensearch-volume-expand.yml').read_text()
 JOB = OBSERVER['jobs']['observe']
 LOOKUP, SLACK = JOB['steps']
 UNSUCCESSFUL = ['cancelled', 'failure', 'timed_out', 'startup_failure']
@@ -66,11 +68,12 @@ class RunObserverTests(unittest.TestCase):
             calls = (temp / 'calls').read_text().splitlines()
             return result, output.read_text(), calls
 
-    def test_observes_the_deploy_and_smoke_workflows_by_their_current_names(self):
+    def test_observes_the_deploy_smoke_and_maintenance_workflows_by_their_current_names(self):
         # PyYAML reads the key "on" as the boolean True.
         trigger = OBSERVER[True]
         self.assertEqual(['workflow_run'], list(trigger))
-        self.assertEqual([workflow_name(DEPLOY), workflow_name(SMOKE)], trigger['workflow_run']['workflows'])
+        self.assertEqual([workflow_name(text) for text in (DEPLOY, SMOKE, RESET, EXPAND)],
+                         trigger['workflow_run']['workflows'])
         self.assertEqual(['completed'], trigger['workflow_run']['types'])
         self.assertNotIn(workflow_name(SOURCE), trigger['workflow_run']['workflows'])
 

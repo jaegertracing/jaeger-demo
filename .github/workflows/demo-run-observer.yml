@@ -3,11 +3,11 @@
 
 name: Demo run observer
 
-# The deploy and smoke workflows report a failure from a step inside the job
-# that failed. A run that ends before any job reaches a runner executes no
-# steps, so nothing reports it: a run cancelled while it waits for environment
-# approval, a pending run replaced in its concurrency group, or a run that
-# fails at startup. This workflow reports those runs and no others.
+# The deploy, smoke, trace reset and volume expansion workflows report a
+# failure from a step inside the job that failed. A run that ends before any
+# job reaches a runner executes no steps, so nothing reports it: a run
+# cancelled while it waits for environment approval, a pending run replaced in
+# its concurrency group, or a run that fails at startup. This workflow reports those runs and no others.
 #
 # It checks out no code and receives only the observed run's metadata.
 on:
@@ -15,6 +15,8 @@ on:
     workflows:
     - Deploy Jaeger Demo to OKE
     - Demo smoke check
+    - Reset OTel Demo OpenSearch Trace Data
+    - Expand OTel Demo OpenSearch Volume
     types: [completed]
 
 permissions: {}

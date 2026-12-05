@@ -362,14 +362,23 @@ out posts to `#jaeger-operations` with its status. The job is limited to
 330 minutes and its reconcile step to 300, which leaves 30 minutes for setup
 and the notification.
 
+A trace reset or volume expansion run that fails, is cancelled or times out
+posts to the same channel from its own job, with the same fields; a reset also
+names its operation, `list` or `reset`, and never its acknowledgment. The reset
+job is limited to 50 minutes and its reset step to 30. The expansion job is
+limited to 75 minutes and its expansion step to 55, five more than the script's
+own 50-minute wait. Each leaves 20 minutes for setup, the 10-minute access check
+and the notification.
+
 A run that ends before its job starts, for example while it waits for approval
 or when a newer pending run replaces it, runs no steps and cannot report itself.
 The [run observer](../.github/workflows/demo-run-observer.yml) posts to the same
-channel for a deploy or smoke-check run that was cancelled, failed, timed out or
-failed at startup while none of its jobs reached a runner. It stays silent when
-a job did start, because that job reports itself. The observer runs from the
-workflow file on `main` and does not report its own failures. It does not watch
-the trace-reset and volume-expansion workflows.
+channel for a deploy, smoke-check, trace-reset or volume-expansion run that was
+cancelled, failed, timed out or failed at startup while none of its jobs reached
+a runner. It stays silent when a job did start, because that job reports itself.
+The observer runs from the workflow file on `main` and does not report its own
+failures. A manual run whose approval a reviewer rejects ends before its job
+starts, so the observer reports it too.
 
 The deployment, trace-reset and volume-expansion workflows share the
 concurrency group `jaeger-otel-demo-opensearch-recovery` with
@@ -399,9 +408,8 @@ whether a run that waits for `demo-apply` approval already holds the group, so
 treat it as holding it: other writers wait behind it, and the rule above applies.
 
 The cancelled run changed nothing in the cluster. The run observer reports a
-cancelled deploy run; a reset or volume-expansion run cancelled this way is
-not reported, so check its run page after dispatching one. When the observer
-reports a cancelled scheduled run:
+cancelled deploy, reset or volume-expansion run. When the observer reports a
+cancelled scheduled run:
 
 1. Open the run and confirm that its job has no steps and that another writer
    was created while it waited. A run with steps is a different failure; follow
@@ -578,8 +586,9 @@ that fails after its first delete request still restarts `jaeger/jaeger` before 
 reports the error, so the UI does not miss services for 12 hours; if that restart
 also fails, the log says so and the Deployment needs a manual
 `kubectl -n jaeger rollout restart deployment/jaeger`. A run that fails part-way
-can be dispatched again: it deletes what is left and restarts Jaeger. The workflow
-posts nothing to Slack and the run observer does not watch it, so watch the run.
+can be dispatched again: it deletes what is left and restarts Jaeger. A failed,
+cancelled or timed-out run posts to `#jaeger-operations`
+([failure handling](#failure-handling)).
 
 The reset needs an OpenSearch that answers. It cannot repair an engine that does
 not start, and it does not replace the data volume.

@@ -145,7 +145,7 @@ run_jaeger_deploy() {
     wait_for_opensearch_dashboards() { :; }
     bash() { printf "bash %s\n" "$*"; }
     adopt_resource_for_helm_release() { :; }
-    delete_deployment_before_helm_upgrade() { :; }
+    require_deployment_in_helm_release() { :; }
     wait_for_deployment() { :; }
     wait_for_service_endpoints() { :; }
     wait_for_daemonset() { :; }
@@ -409,7 +409,7 @@ testScheduledHotrodMutationsRequireExistingReleaseOwnership() {
         }
         OWNER="$2"
         if [[ "$3" == deployment ]]; then
-          delete_deployment_before_helm_upgrade jaeger jaeger-hotrod
+          require_deployment_in_helm_release jaeger jaeger-hotrod jaeger
         else
           adopt_resource_for_helm_release jaeger "$3" jaeger-hotrod jaeger
         fi
@@ -424,6 +424,89 @@ testScheduledHotrodMutationsRequireExistingReleaseOwnership() {
       fi
     done
   done
+}
+
+run_hotrod_upgrade() {
+  GITHUB_EVENT_NAME="$2" bash -c '
+    source "$1"
+    MODE=upgrade
+    DEPLOY_SCOPE=jaeger
+    EXPECTED_CONFIG_SHA="$3"
+    RUN_PUBLIC_SMOKE_TESTS=false
+    OWNER="$2"
+    need() { :; }
+    check_cluster() { :; }
+    check_handover() { :; }
+    cleanup() { :; }
+    clone_jaeger_v2() { :; }
+    verified_chart() { printf "/verified/%s-%s.tgz" "$1" "$2"; }
+    wait_for_deployment() { :; }
+    wait_for_service_endpoints() { :; }
+    adopt_resource_for_helm_release() { :; }
+    deploy_ingress() { :; }
+    bash() { :; }
+    kubectl() {
+      if [[ "$1 $2 $3" != "get deployment jaeger-hotrod" ]]; then
+        [[ "$1" == get ]] || printf "kubectl %s\n" "$*"
+      elif [[ "$*" == *jsonpath=* ]]; then
+        [[ "$OWNER" != denied ]] || return 1
+        printf "%s" "$OWNER"
+      else
+        [[ "$OWNER" != absent ]]
+      fi
+    }
+    helm() {
+      if [[ "$1" != repo ]]; then
+        printf "helm %s\n" "$*"
+      fi
+    }
+    main
+  ' _ "$SCRIPT" "$1" "${3:-}" 2>&1
+}
+
+testManualUpgradeUpdatesAnOwnedHotrodDeploymentInPlace() {
+  local event handover output rc
+  for event in workflow_dispatch ""; do
+    for handover in "" reviewed; do
+      output=$(run_hotrod_upgrade Helm/jaeger/jaeger "$event" "$handover")
+      rc=$?
+      assertEquals "owned HotROD, event '$event', handover '$handover'" 0 "$rc"
+      assertContains "$output" "--wait --atomic jaeger "
+      assertNotContains "$output" "kubectl delete"
+    done
+  done
+}
+
+testManualUpgradeStopsBeforeHelmOnAHotrodDeploymentOutsideTheRelease() {
+  local owner event output rc
+  for event in workflow_dispatch ""; do
+    for owner in Helm/default/jaeger Helm/jaeger/foreign "" denied; do
+      output=$(run_hotrod_upgrade "$owner" "$event")
+      rc=$?
+      assertNotEquals "owner '$owner', event '$event'" 0 "$rc"
+      assertNotContains "$output" "helm upgrade"
+      assertNotContains "$output" "kubectl "
+      if [[ "$owner" != denied ]]; then
+        assertContains "$output" \
+          "Upgrade requires deployment jaeger/jaeger-hotrod to belong to Helm release jaeger/jaeger"
+      fi
+    done
+  done
+}
+
+testManualUpgradeWithoutAHotrodDeploymentLetsHelmCreateIt() {
+  local output rc
+  output=$(run_hotrod_upgrade absent workflow_dispatch)
+  rc=$?
+  assertEquals "a missing HotROD Deployment outside a handover is not an error" 0 "$rc"
+  assertContains "$output" "helm upgrade --install --wait --atomic jaeger "
+  assertNotContains "$output" "kubectl delete"
+
+  output=$(run_hotrod_upgrade absent workflow_dispatch reviewed)
+  rc=$?
+  assertNotEquals "a handover requires the HotROD Deployment" 0 "$rc"
+  assertContains "$output" "Cannot read required deployment jaeger/jaeger-hotrod during handover"
+  assertNotContains "$output" "helm upgrade"
 }
 
 testScheduledOtelUpgradesCannotInstallOrCreateNamespaces() {
@@ -492,7 +575,7 @@ run_with_chart_helper() {
     wait_for_service_endpoints() { :; }
     wait_for_daemonset() { :; }
     adopt_resource_for_helm_release() { :; }
-    delete_deployment_before_helm_upgrade() { :; }
+    require_deployment_in_helm_release() { :; }
     deploy_ingress() { :; }
     helm() {
       local argument
@@ -1363,14 +1446,14 @@ run_resource_read_failure() {
     if [[ "$operation" == adopt ]]; then
       adopt_resource_for_helm_release jaeger serviceaccount jaeger-hotrod jaeger
     else
-      delete_deployment_before_helm_upgrade jaeger jaeger-hotrod
+      require_deployment_in_helm_release jaeger jaeger-hotrod jaeger
     fi
   ' _ "$SCRIPT" "$1" "$2" "$3" 2>&1
 }
 
 testHandoverResourceReadFailuresCannotBecomeAbsenceOrPermitMutation() {
   local operation
-  for operation in adopt delete; do
+  for operation in adopt require; do
     output=$(run_resource_read_failure reviewed "$operation" object)
     rc=$?
     assertNotEquals "$operation must fail on an unreadable required resource" 0 "$rc"
@@ -1384,24 +1467,24 @@ testHandoverResourceReadFailuresCannotBecomeAbsenceOrPermitMutation() {
   assertNotContains "$output" "unsafe mutation"
 }
 
-testHandoverRechecksImmediatelyBeforeHotrodDeletion() {
+testHandoverRechecksImmediatelyBeforeHotrodOwnershipCheck() {
   output=$(bash -c '
     source "$1"
     EXPECTED_CONFIG_SHA=reviewed
     check_handover() { printf "release state changed\n"; return 1; }
     kubectl() { printf "unsafe kubectl operation: %s\n" "$*"; }
-    delete_deployment_before_helm_upgrade jaeger jaeger-hotrod
+    require_deployment_in_helm_release jaeger jaeger-hotrod jaeger
   ' _ "$SCRIPT" 2>&1)
   rc=$?
 
-  assertNotEquals "changed release state must prevent HotROD deletion" 0 "$rc"
+  assertNotEquals "changed release state must stop before any HotROD read or write" 0 "$rc"
   assertContains "$output" "release state changed"
   assertNotContains "$output" "unsafe kubectl operation"
 }
 
 testOrdinaryMissingResourceBehaviorIsPreserved() {
   local operation
-  for operation in adopt delete; do
+  for operation in adopt require; do
     output=$(run_resource_read_failure '' "$operation" object)
     rc=$?
     assertEquals "ordinary $operation still tolerates a missing resource" 0 "$rc"

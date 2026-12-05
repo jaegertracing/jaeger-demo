@@ -339,12 +339,12 @@ wait_for_service_endpoints() {
   err "Service $service in $namespace has no ready endpoints after ${timeout_secs}s"
 }
 
-check_scheduled_ownership() {
+check_release_ownership() {
   local namespace=$1 kind=$2 name=$3 release=$4 owner
   local ownership='{.metadata.labels.app\.kubernetes\.io/managed-by}{"/"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{"/"}{.metadata.annotations.meta\.helm\.sh/release-name}'
   owner=$(kubectl get "$kind" "$name" -n "$namespace" -o "jsonpath=$ownership") || return 1
   if [[ "$owner" != "Helm/$namespace/$release" ]]; then
-    log "Scheduled upgrade requires $kind $namespace/$name to belong to Helm release $namespace/$release"
+    log "Upgrade requires $kind $namespace/$name to belong to Helm release $namespace/$release"
     return 1
   fi
 }
@@ -356,7 +356,7 @@ adopt_resource_for_helm_release() {
   local release=$4
 
   if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" ]]; then
-    check_scheduled_ownership "$namespace" "$kind" "$name" "$release"
+    check_release_ownership "$namespace" "$kind" "$name" "$release"
     return
   fi
   if ! kubectl get "$kind" "$name" -n "$namespace" >/dev/null 2>&1; then
@@ -386,26 +386,25 @@ adopt_resource_for_helm_release() {
     --overwrite
 }
 
-delete_deployment_before_helm_upgrade() {
+require_deployment_in_helm_release() {
   local namespace=$1
   local deployment=$2
+  local release=$3
 
   check_handover || return 1
-  if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" ]]; then
-    # The migrated selector is already managed by Helm. An early Helm failure
-    # must leave the running Deployment available for the next scheduled run.
-    check_scheduled_ownership "$namespace" deployment "$deployment" jaeger
-    return
-  elif ! kubectl get deployment "$deployment" -n "$namespace" >/dev/null 2>&1; then
+  if [[ "${GITHUB_EVENT_NAME:-}" != "schedule" ]] && ! kubectl get deployment "$deployment" -n "$namespace" >/dev/null 2>&1; then
     if [[ -n "${EXPECTED_CONFIG_SHA:-}" ]]; then
       log "Cannot read required deployment $namespace/$deployment during handover"
       return 1
     fi
+    # Nothing to check before a first install: Helm creates the Deployment.
     return 0
   fi
 
-  log "Deleting existing deployment $namespace/$deployment before Helm upgrade"
-  kubectl delete deployment "$deployment" -n "$namespace" --wait=true --timeout=120s
+  # Helm upgrades the Deployment in place, so an early Helm failure leaves the
+  # running Deployment available for the next run. A Deployment that another
+  # owner created is not deleted here; it needs a reviewed repair.
+  check_release_ownership "$namespace" deployment "$deployment" "$release"
 }
 
 smoke_expect() {
@@ -705,7 +704,7 @@ main() {
       check_handover || return 1
       adopt_resource_for_helm_release jaeger serviceaccount jaeger-hotrod jaeger
       adopt_resource_for_helm_release jaeger service jaeger-hotrod jaeger
-      delete_deployment_before_helm_upgrade jaeger jaeger-hotrod
+      require_deployment_in_helm_release jaeger jaeger-hotrod jaeger
     fi
 
     log "Deploying Jaeger image ${JAEGER_IMAGE_REPOSITORY}:${JAEGER_IMAGE_TAG}"

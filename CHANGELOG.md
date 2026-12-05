@@ -121,6 +121,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The Jaeger UI configuration that both hosted demos deploy moved from
+  `examples/oci/ui-config.json` to `examples/shared/ui-config.json`. Its content
+  and the rendered `ui-config` ConfigMaps are unchanged; both deploy scripts,
+  both `jaeger` releases in `helmfile.yaml` and the smoke check read the new
+  path, and a test fails when either stack points anywhere else
+  ([#212](https://github.com/jaegertracing/jaeger-demo/pull/212),
+  fixes [#202](https://github.com/jaegertracing/jaeger-demo/issues/202)).
+
 - `docs/MIGRATION.md` records the apply that deployed the companion conflict fix
   and moved `default/demo-resources` from `failed` to `deployed`, with the
   generator images read from the cluster afterwards

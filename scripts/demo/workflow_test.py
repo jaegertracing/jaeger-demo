@@ -154,7 +154,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn('      env:\n        PIP_CONSTRAINT: ${{ github.workspace }}/scripts/demo/oci-cli-constraints.txt\n', configure)
                 order = [source.index(step) for step in (
                     '    - name: Checkout demo configuration\n', configure_header,
-                    '    - name: Verify OCI CLI version\n      run: python scripts/demo/verify_oci_cli.py\n',
+                    '    - name: Verify OCI CLI version\n      timeout-minutes: 1\n      run: python scripts/demo/verify_oci_cli.py\n',
                     "    - name: Verify the deployment identity's access\n", script)]
                 self.assertEqual(sorted(order), order)
                 self.assertEqual(1, source.count('verify_oci_cli.py'))
@@ -401,7 +401,9 @@ class WorkflowTests(unittest.TestCase):
                 source = (WORKFLOWS / filename).read_text()
                 steps = [step for job in yaml.safe_load(source)['jobs'].values() for step in job['steps']]
                 names = [step.get('name') for step in steps]
-                install = steps[names.index('Install the hash-verified OCI CLI')]
+                install = dict(steps[names.index('Install the hash-verified OCI CLI')])
+                # A step limit is the only other key a writer may set here.
+                self.assertIsInstance(install.pop('timeout-minutes', 0), int)
                 # The build of a source distribution runs here, so this step holds no secret.
                 self.assertEqual({'name': 'Install the hash-verified OCI CLI', 'env': {'PIP_CONSTRAINT': PIP_CONSTRAINT},
                                   'run': HASHED_INSTALL + '\n'}, install)
@@ -556,7 +558,9 @@ class WorkflowTests(unittest.TestCase):
         job = workflow['jobs']['reset']
         self.assertEqual(('demo-apply', 'require-main', "github.ref == 'refs/heads/main'"),
                          (job['environment'], job['needs'], job['if']))
-        self.assertLessEqual(job['timeout-minutes'], 60)
+        # The limit keeps a hung run from holding the concurrency group. It covers every step's own
+        # limit, including a reset step long enough to restart Jaeger after its delete deadline.
+        self.assertLessEqual(job['timeout-minutes'], 70)
         # The inputs are data: they reach the script through the environment, quoted.
         self.assertEqual(('${{ inputs.operation }}', '${{ inputs.acknowledgment }}'),
                          (job['env']['RESET_OPERATION'], job['env']['RESET_ACKNOWLEDGMENT']))
@@ -692,8 +696,8 @@ class WorkflowTests(unittest.TestCase):
     def test_unsuccessful_maintenance_runs_notify_and_their_long_step_stops_inside_the_job_limit(self):
         header = '    - name: Send detailed Slack notification on failure\n'
         deploy = (WORKFLOWS / 'ci-deploy-demo.yml').read_text().split(header)[1]
-        shared = [line for line in deploy.splitlines()
-                  if not line.startswith(('        SLACK_TITLE:', '          *'))]
+        varying = ('        SLACK_TITLE:', '          *', '      timeout-minutes:')
+        shared = [line for line in deploy.splitlines() if not line.startswith(varying)]
         for filename, job, long_step, title in (
                 ('ci-opensearch-reset.yml', 'reset', 'List or reset the Jaeger trace indices',
                  'OpenSearch Trace Reset Failed'),
@@ -706,20 +710,22 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual('Send detailed Slack notification on failure', steps[-1]['name'])
                 self.assertEqual(1, source.count(header))
                 notify = source.split(header)[1]
-                self.assertEqual(shared, [line for line in notify.splitlines()
-                                          if not line.startswith(('        SLACK_TITLE:', '          *'))])
+                self.assertEqual(shared, [line for line in notify.splitlines() if not line.startswith(varying)])
                 self.assertIn(title, steps[-1]['env']['SLACK_TITLE'])
                 message = steps[-1]['env']['SLACK_MESSAGE']
                 for field in ('*Status:* ${{ job.status }}', '*Trigger:* ${{ github.event_name }}',
                               '*Run ID:* ${{ github.run_id }}'):
                     self.assertIn(field, message)
                 self.assertNotIn('acknowledgment', message)
-                # The long step stops early enough for setup, the access check and the notification.
+                # Every step has a limit, and the limits together stay under the job limit, so no
+                # stalled step, setup included, can use up the job before the notification runs.
                 job_limit = yaml.safe_load(source)['jobs'][job]['timeout-minutes']
                 limits = {step['name']: step.get('timeout-minutes') for step in steps}
-                self.assertIsNotNone(limits[long_step])
+                self.assertEqual([], [name for name, limit in limits.items() if not isinstance(limit, int)])
                 self.assertEqual(10, limits["Verify the deployment identity's access"])
-                self.assertGreaterEqual(job_limit - limits[long_step] - 10, 10)
+                self.assertGreaterEqual(limits['Send detailed Slack notification on failure'], 2)
+                # A few minutes stay free for the runner's own job setup.
+                self.assertGreaterEqual(job_limit - sum(limits.values()), 3)
         # A reset that reaches its delete deadline still has time to restart Jaeger before the step stops.
         import opensearch_reset
         reset_steps = yaml.safe_load((WORKFLOWS / 'ci-opensearch-reset.yml').read_text())['jobs']['reset']['steps']

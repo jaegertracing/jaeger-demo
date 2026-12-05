@@ -29,12 +29,14 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: demo-apply
     runs-on: ubuntu-latest
-    # The expansion step stops at 55m, 5m after the script's own 50m wait, which
-    # leaves 20m for setup, the 10m access check and the failure notification.
-    timeout-minutes: 75
+    # Every step has its own limit, and together they stay 5m under the job
+    # limit, so no stalled step can keep the failure notification from running.
+    # The expansion step stops at 55m, 5m after the script's own 50m wait.
+    timeout-minutes: 85
 
     steps:
     - name: Checkout demo configuration
+      timeout-minutes: 2
       uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
       with:
         ref: ${{ github.sha }}
@@ -45,6 +47,7 @@ jobs:
     # from source except PyYAML, which has no wheel for the runner's Python
     # (docs/deployer-access.md).
     - name: Install the hash-verified OCI CLI
+      timeout-minutes: 8
       env:
         PIP_CONSTRAINT: ${{ github.workspace }}/scripts/demo/oci-cli-constraints.txt
       run: |
@@ -54,6 +57,7 @@ jobs:
     # kubeconfig runs the OCI CLI for a token, so every kubectl and helm call needs it.
     # The action runs pip itself; with no index it cannot download anything here.
     - name: Configure kubectl with OKE
+      timeout-minutes: 2
       uses: oracle-actions/configure-kubectl-oke@77a733d79446dabe7bf0e58eb56197d33ce4dc58 # v1.5.0
       env:
         PIP_CONSTRAINT: ${{ github.workspace }}/scripts/demo/oci-cli-constraints.txt
@@ -68,6 +72,7 @@ jobs:
         enablePrivateEndpoint: false
 
     - name: Verify OCI CLI version
+      timeout-minutes: 1
       run: python scripts/demo/verify_oci_cli.py
 
     # Stop before any change when the credential lacks part of the reviewed role
@@ -97,6 +102,7 @@ jobs:
 
     # A cancelled or timed-out job is not a failure() and would otherwise end silently.
     - name: Send detailed Slack notification on failure
+      timeout-minutes: 2
       if: failure() || cancelled()
       uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
       env:

@@ -34,11 +34,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - A trace reset or volume expansion run that fails, is cancelled or times out
   posts to `#jaeger-operations`, as a failed deployment does, and the run
   observer also reports one whose writer job never started, such as a rejected
-  approval; it does not count their main-branch guard job. Each workflow's
-  long step now stops inside its job limit so that the post still runs: the
-  reset job allows 60 minutes and the expansion job 75. A reset starts no delete
-  after 15 minutes, so one that runs long still restarts Jaeger before its step
-  stops
+  approval; it does not count their main-branch guard job. Every step of both
+  jobs, setup included, now has its own limit inside the job limit so that the
+  post still runs: the reset job allows 70 minutes and the expansion job 85. A
+  reset starts no delete after 15 minutes, so one that runs long still restarts
+  Jaeger before its step stops
   ([#243](https://github.com/jaegertracing/jaeger-demo/pull/243),
   fixes [#208](https://github.com/jaegertracing/jaeger-demo/issues/208)).
 

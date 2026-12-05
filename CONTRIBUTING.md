@@ -197,7 +197,16 @@ hook images in `examples/oci/monitoring-values.yaml` are the exception:
 The kubectl tag moves with the Kubernetes pins that
 `scripts/demo/version_literals_test.py` lists. The `kube-webhook-certgen` tag moves
 with the kube-prometheus-stack chart: `scripts/demo/oci_test.py` fails until it
-equals the chart's default, so change it in the chart update's PR. A chart or tool
+equals the chart's default, so change it in the chart update's PR. Both values are
+`tag@sha256:...` pins, and the digest decides what is pulled: change the digest
+with the tag, or the old image still deploys. No test checks that the digest
+belongs to the tag. The registry returns the digest of a tag's multi-architecture
+index in the `docker-content-digest` header of
+`curl -fsSIL -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' https://registry.k8s.io/v2/kubectl/manifests/<tag>`.
+For `ghcr.io/jkroepke/kube-webhook-certgen`, first take an anonymous token from
+`https://ghcr.io/token?scope=repository:jkroepke/kube-webhook-certgen:pull` and
+send it as `Authorization: Bearer <token>` to
+`https://ghcr.io/v2/jkroepke/kube-webhook-certgen/manifests/<tag>`. A chart or tool
 version update also leaves a
 [second location](#dependency-pins-with-a-second-location) stale, and its checks fail
 until a maintainer pushes the refreshed files to the bot's branch. CI builds those

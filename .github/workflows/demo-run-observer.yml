@@ -53,10 +53,10 @@ jobs:
         jobs="${RUNNER_TEMP:-/tmp}/observed-jobs.json"
         notify=true
         count='if (.jobs | type) == "array" and all(.jobs[]; type == "object" and ((.steps // []) | type) == "array")
-          then [.jobs[] | select(.name != $guard and ((.steps // []) | length > 0))] | length
+          then [.jobs[] | select(.name != env.GUARD_JOB and ((.steps // []) | length > 0))] | length
           else error("unexpected job list") end'
         if timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" > "$jobs" &&
-           started=$(jq --arg guard "$GUARD_JOB" "$count" "$jobs") &&
+           started=$(jq "$count" "$jobs") &&
            [[ "$started" =~ ^[0-9]+$ ]]; then
           if [ "$started" -gt 0 ]; then
             notify=false

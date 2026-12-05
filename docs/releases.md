@@ -380,8 +380,10 @@ channel for a deploy, smoke-check, trace-reset or volume-expansion run that was
 cancelled, failed, timed out or failed at startup while none of its jobs reached
 a runner. It stays silent when a job did start, because that job reports itself.
 The observer runs from the workflow file on `main` and does not report its own
-failures. A manual run whose approval a reviewer rejects ends before its job
-starts, so the observer reports it too.
+failures. A run whose writer job never starts, for example because a reviewer
+rejects its approval, is reported too. The reset and volume-expansion workflows
+first run a main-branch guard job, which has no notification; the observer does
+not count it as a started job.
 
 The deployment, trace-reset and volume-expansion workflows share the
 concurrency group `jaeger-otel-demo-opensearch-recovery` with

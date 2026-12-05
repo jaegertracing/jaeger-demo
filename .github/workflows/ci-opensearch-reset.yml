@@ -46,9 +46,10 @@ jobs:
     runs-on: ubuntu-latest
     # One short request per index, a Jaeger rollout of up to 10m and a trace check
     # of about 2m. The limit keeps a hung run from holding the concurrency group.
-    # The reset step stops at 30m, which leaves 20m for setup, the 10m access
-    # check and the failure notification.
-    timeout-minutes: 50
+    # The reset step stops at 40m, which leaves 20m for setup, the 10m access
+    # check and the failure notification. The script starts no delete after 15m,
+    # so a slow run still restarts Jaeger inside the step limit.
+    timeout-minutes: 60
     env:
       # The inputs reach the script as data, never as part of a command line.
       RESET_OPERATION: ${{ inputs.operation }}
@@ -111,7 +112,7 @@ jobs:
 
     # Stop inside the job limit so the notification still runs.
     - name: List or reset the Jaeger trace indices
-      timeout-minutes: 30
+      timeout-minutes: 40
       env:
         OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
         OCI_CLI_TENANCY: ${{ secrets.OCI_CLI_TENANCY }}

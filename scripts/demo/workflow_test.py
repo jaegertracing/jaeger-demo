@@ -720,6 +720,13 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIsNotNone(limits[long_step])
                 self.assertEqual(10, limits["Verify the deployment identity's access"])
                 self.assertGreaterEqual(job_limit - limits[long_step] - 10, 10)
+        # A reset that reaches its delete deadline still has time to restart Jaeger before the step stops.
+        import opensearch_reset
+        reset_steps = yaml.safe_load((WORKFLOWS / 'ci-opensearch-reset.yml').read_text())['jobs']['reset']['steps']
+        step_limit = {step['name']: step.get('timeout-minutes') for step in reset_steps}[
+            'List or reset the Jaeger trace indices']
+        self.assertGreaterEqual(step_limit * 60,
+                                opensearch_reset.DELETE_START_LIMIT_SECONDS + opensearch_reset.AFTER_LAST_DELETE_SECONDS + 60)
 
     def test_adoption_job_runs_the_release_phases_rehearsal_on_a_cluster_created_after_the_adoption_one(self):
         job = yaml.safe_load((WORKFLOWS / 'ci.yml').read_text())['jobs']['adoption']

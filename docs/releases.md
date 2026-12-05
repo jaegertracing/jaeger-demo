@@ -368,7 +368,9 @@ and the notification.
 A trace reset or volume expansion run that fails, is cancelled or times out
 posts to the same channel from its own job, with the same fields; a reset also
 names its operation, `list` or `reset`, and never its acknowledgment. The reset
-job is limited to 50 minutes and its reset step to 30. The expansion job is
+job is limited to 60 minutes and its reset step to 40; the script starts no
+delete after 15 minutes, so a slow reset stops with an error and still restarts
+Jaeger before the step limit. The expansion job is
 limited to 75 minutes and its expansion step to 55, five more than the script's
 own 50-minute wait. Each leaves 20 minutes for setup, the 10-minute access check
 and the notification.

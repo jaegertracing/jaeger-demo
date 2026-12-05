@@ -55,6 +55,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   provides the check
   ([#232](https://github.com/jaegertracing/jaeger-demo/pull/232),
   fixes [#209](https://github.com/jaegertracing/jaeger-demo/issues/209)).
+
 - `chart_objects.py` exits with status 3, no longer 1, when every object has its
   record and only the rendered CRD names differ from the deployer role's named
   grant, so that a caller can tell a written inventory from a failed run

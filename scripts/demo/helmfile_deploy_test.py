@@ -68,6 +68,9 @@ class Cluster:
             else:
                 self.releases[key]["status"] = status
         self.changes, self.calls = set(changes), []
+        # The key names of the Secrets an administrator created outside the releases.
+        self.secrets = {(release.split("/")[0], name): list(keys)
+                        for release, secrets in hd.REQUIRED_SECRETS.items() for name, keys in secrets}
         # The allowlisted companion objects, adopted by the reviewed ownership patches.
         self.objects = {(ns, kind, name): companion_object(ns, kind, name)
                         for ns, kinds in ALLOWLIST.items() for kind, names in kinds.items() for name in names}
@@ -115,6 +118,9 @@ class Cluster:
             if method == "sync" or key in self.changes or rel["status"] != "deployed":
                 rel.update(revision=rel["revision"] + 1, status="failed" if key in self.stuck else "deployed")
             return done(args)
+        if args[:2] == ["kubectl", "-n"] and args[3:5] == ["get", "secret"]:
+            assert args[6:] == ["--ignore-not-found", "-o", hd.KEY_NAMES], args
+            return done(args, "".join(key + "\n" for key in self.secrets.get((args[2], args[5]), [])))
         if args[0] == "kubectl" and args[3] == "get" and args[4] in RESOURCES:
             live = self.objects.get((args[2], RESOURCES[args[4]], args[5]))
             return done(args, json.dumps(live) if live else "")
@@ -370,6 +376,54 @@ class DriverTest(unittest.TestCase):
         self.assertNotIn("fingerprints", self.record())
         self.assertNotIn("jaeger-demo-deployment-revisions", (ROOT / "scripts/demo/helmfile_deploy.py").read_text())
         self.assertNotIn("fingerprints", hd.FAILURES)
+
+    def test_a_missing_referenced_secret_refuses_before_any_write(self):
+        for label, keys in (("absent", None), ("without its key", ["other"])):
+            cluster = Cluster(changes=APPLICATIONS)
+            if keys is None:
+                del cluster.secrets[("jaeger", "jaeger-opensearch-credentials")]
+            else:
+                cluster.secrets[("jaeger", "jaeger-opensearch-credentials")] = keys
+            with self.subTest(label), self.assertRaisesRegex(
+                    ValueError, "Secret jaeger/jaeger-opensearch-credentials is missing or has no value for the key password"):
+                self.reconcile(cluster)
+            self.assertEqual([], cluster.writes())
+            self.assertEqual("refused", self.record()["outcome"])
+
+    def test_the_secret_check_asks_for_key_names_only(self):
+        cluster = Cluster()
+        self.reconcile(cluster)
+        reads = [c for c in cluster.calls if c[:2] == ["kubectl", "-n"] and c[3:5] == ["get", "secret"]]
+        self.assertEqual([["kubectl", "-n", namespace, "get", "secret", name, "--ignore-not-found", "-o", hd.KEY_NAMES]
+                          for namespace, name in (("opensearch", "opensearch-security-certs"),
+                                                  ("opensearch", "opensearch-internal-users"),
+                                                  ("opensearch", "opensearch-operator-curl"),
+                                                  ("opensearch", "opensearch-dashboards-account"),
+                                                  ("opensearch", "opensearch-workspace-bootstrap-curl"),
+                                                  ("jaeger", "jaeger-opensearch-credentials"))], reads)
+        self.assertNotIn("json", hd.KEY_NAMES)
+        # The template tests each value for emptiness and prints key names only.
+        self.assertEqual('go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}', hd.KEY_NAMES)
+        self.assertEqual({"opensearch/opensearch", "opensearch/opensearch-dashboards", "jaeger/jaeger"},
+                         set(hd.REQUIRED_SECRETS))
+
+    def test_each_missing_opensearch_secret_or_key_refuses_before_any_write(self):
+        for release, secrets in hd.REQUIRED_SECRETS.items():
+            namespace = release.split("/")[0]
+            for name, keys in secrets:
+                for kept in ([], list(keys[1:])):
+                    cluster = Cluster(changes=APPLICATIONS)
+                    cluster.secrets[(namespace, name)] = kept
+                    absent = ", ".join(sorted(set(keys) - set(kept)))
+                    with self.subTest(name=name, kept=kept), self.assertRaisesRegex(
+                            ValueError, f"Secret {namespace}/{name} is missing or has no value for the key {absent}:"):
+                        self.reconcile(cluster)
+                    self.assertEqual([], cluster.writes())
+
+    def test_a_companion_install_reads_no_referenced_secret(self):
+        cluster = Cluster(statuses={"default/demo-resources": None})
+        self.reconcile(cluster, HELMFILE_OPERATION="install-companion", COMPANION_NAMESPACE="default")
+        self.assertEqual([], [c for c in cluster.calls if "secret" in c])
 
     # ------------------------------------------------------------ images
 
@@ -759,7 +813,7 @@ class DriverTest(unittest.TestCase):
 
         self.assertEqual(set(), FORBIDDEN_KEYS & set(keys(record)))
         text = (self.root / hd.RECORD).read_text()
-        generator = (ROOT / "examples/oci/load-generator/generate_traces.py").read_text()
+        generator = (ROOT / "examples/trace-generator/generate_traces.py").read_text()
         self.assertNotIn(generator[:200], text)
         self.assertEqual((HEAD, CORE, "digest", "succeeded"),
                          (record["configCommit"], record["coreMain"], record["imageMode"], record["outcome"]))

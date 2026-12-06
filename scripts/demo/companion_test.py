@@ -101,10 +101,11 @@ class CompanionTest(unittest.TestCase):
                                                   for path in GENERATORS[ns]})
 
     def test_the_script_checksum_follows_every_file_of_the_configmap_and_nothing_else(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            shutil.copytree(ROOT / "examples", root / "examples", ignore=shutil.ignore_patterns("helm-charts"))
-            for ns, paths in GENERATORS.items():
+        # Both generators read the same shared script, so each namespace gets a fresh copy.
+        for ns, paths in GENERATORS.items():
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                shutil.copytree(ROOT / "examples", root / "examples", ignore=shutil.ignore_patterns("helm-charts"))
                 unchanged = script_checksum(ns, root)
                 self.assertEqual(script_checksum(ns), unchanged)
                 self.assertRegex(unchanged, r"^[0-9a-f]{64}$")

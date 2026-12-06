@@ -270,6 +270,11 @@ def exercise(cfg, context):
     # approved retirement. No run below may read, change or remove it.
     subprocess.run(ctl + ["-n", "default", "create", "configmap", handover.STATE,
                           *[f"--from-literal={name}=retained" for name in deploy.COMPONENTS]], check=True, stdout=subprocess.DEVNULL)
+    # The Secrets an administrator creates outside the releases, which the engine requires before a write.
+    for release, secrets in helmfile_deploy.REQUIRED_SECRETS.items():
+        for name, keys in secrets:
+            subprocess.run(ctl + ["-n", release.split("/")[0], "create", "secret", "generic", name,
+                                  *[f"--from-literal={key}=fixture" for key in keys]], check=True, stdout=subprocess.DEVNULL)
 
     scratch = tempfile.TemporaryDirectory()
     work = Path(scratch.name)

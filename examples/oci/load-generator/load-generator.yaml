@@ -17,7 +17,7 @@ spec:
       annotations:
         # SHA-256 of the trace-script ConfigMap data, so a changed script rolls this Pod.
         # Print the current value with: python3 scripts/demo/companion_values.py checksums
-        checksum/trace-script: cf608a64809991b5e1dbff7bb3b4b637304dbf4963cf61648c608139b7717eb5
+        checksum/trace-script: 6631b469c7094dc78e9a95601750d02db097c014bab4f28fe9c154c09880b1c4
     spec:
       containers:
       - name: trace-generator
@@ -26,7 +26,12 @@ spec:
           - /bin/sh
           - -c
           - |
-            pip install --no-cache-dir -r /app/requirements.txt && python /app/generate_traces.py
+            python /app/generate_traces.py
+        env:
+        - name: TARGET_URL
+          value: "http://jaeger-hotrod.default.svc.cluster.local:80/hotrod/dispatch"
+        - name: SLEEP_SECONDS
+          value: "10"
         volumeMounts:
         - name: script-volume
           mountPath: /app

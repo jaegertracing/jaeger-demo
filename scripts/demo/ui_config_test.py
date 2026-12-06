@@ -44,9 +44,6 @@ class SharedUIConfigTest(unittest.TestCase):
             self.assertIn("../shared/ui-config.json", deploy.COMPONENTS[component][2])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class BaseRenderUiConfigTest(unittest.TestCase):
     def test_a_base_render_of_an_older_checkout_reads_the_ui_config_where_that_checkout_keeps_it(self):
@@ -70,3 +67,7 @@ class BaseRenderUiConfigTest(unittest.TestCase):
             (root / equivalence.UI_CONFIG).write_text("{}")
             # Once the shared file exists, it is the one rendered.
             self.assertEqual(root / equivalence.UI_CONFIG, equivalence.ui_config(root))
+
+
+if __name__ == "__main__":
+    unittest.main()

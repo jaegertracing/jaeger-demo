@@ -24,6 +24,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The kind fixture pins in CI have one definition. The `adoption`,
+  `deployer-access` and `operations` jobs read the kind version, its SHA-256 and
+  the `kindest/node` image from a workflow-level `env`, and the
+  `Renovate discovery` check runs the pinned `ghcr.io/renovatebot/renovate`
+  image, which Renovate updates itself
+  ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
+  fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
+
 - The OCI demo's trace generator runs on `python:3.15.2` instead of `3.15.1`,
   pinned to the digest of the tag's rebuild of December 6, so the next
   deployment replaces its Pod. The OpenTelemetry demo's generator keeps

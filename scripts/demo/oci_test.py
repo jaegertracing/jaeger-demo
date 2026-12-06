@@ -309,7 +309,7 @@ elif command == "curl":
                             script, re.MULTILINE)[1]
         common = ["--set", "provisionDataStore.cassandra=false", "--set", "allInOne.enabled=true",
                   "--set", "storage.type=memory"]
-        configs = ["--set-file", "userconfig=./config.yaml", "--set-file", "uiconfig=./ui-config.json",
+        configs = ["--set-file", "userconfig=./config.yaml", "--set-file", "uiconfig=../shared/ui-config.json",
                    "-f", "./jaeger-values.yaml"]
         hosted = common + ["--set", "allInOne.image.repository=jaegertracing/jaeger",
                            "--set", "allInOne.image.pullPolicy=IfNotPresent",

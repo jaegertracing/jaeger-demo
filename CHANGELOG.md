@@ -75,6 +75,13 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#210](https://github.com/jaegertracing/jaeger-demo/pull/210),
   fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
 
+- The Helmfile engine and local checks use Helmfile 1.8.6 instead of 1.8.5,
+  with the four archive checksums refreshed from the publisher's checksum file.
+  The release fixes a panic on cancel and `--set` handling in `write-values`,
+  and probes a release's version after a sync with `helm history` instead of
+  `helm list`. It embeds the Helm version already pinned
+  ([#244](https://github.com/jaegertracing/jaeger-demo/pull/244)).
+
 ## 2026-12-05
 
 ### Added

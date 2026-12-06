@@ -398,6 +398,14 @@ def exercise(cfg, context):
                     "helm.sh/resource-policy": "keep"})
             subprocess.run(ctl + ["apply", "-f", "-"], input=json.dumps(obj).encode(), check=True, stdout=subprocess.DEVNULL)
 
+    def generator_templates():
+        """Each trace generator's Deployment generation and pod template, read by the administrator."""
+        found = {}
+        for ns in companion_values.GENERATORS:
+            live = json.loads(subprocess.check_output(ctl + ["-n", ns, "get", "deployment", "trace-generator", "-o", "json"]))
+            found[ns] = (live["metadata"]["generation"], live["spec"]["template"])
+        return found
+
     def uids(ns):
         return {(o["kind"], o["metadata"]["name"]): o["metadata"]["uid"] for o in json.loads(subprocess.check_output(
             ctl + ["-n", ns, "get", "configmap,service,deployment,ingress", "-o", "json"]))["items"]
@@ -438,7 +446,7 @@ def exercise(cfg, context):
         assert not [c for c in commands if c[0] == "helmfile"] and record["fingerprints"] == []
         install, = [c for c in commands if c[:2] == ["helm", "install"]]
         assert "--take-ownership" not in install and "--rollback-on-failure=false" in install
-        assert not [c for c in commands if "restart" in c] and record["generatorRestarts"] == []
+        assert not [c for c in commands if "restart" in c] and "generatorRestarts" not in record
         assert record["images"] is None and uids(ns) == adopted, "The install replaced an adopted object"
         expected = ["oci"] if ns == "default" else ["oci", "otel"]
         assert record["verifiedStacks"] == expected and [c for _, c in checks.calls[1:]] == expected, checks.calls
@@ -449,6 +457,7 @@ def exercise(cfg, context):
     assert seeded == {**initial, **dict.fromkeys(COMPANIONS, (1, "deployed"))}, seeded
 
     # 1. A healthy no-op creates no revision and still verifies both stacks, on a scheduled run.
+    generators = generator_templates()
     record = reconcile(GITHUB_EVENT_NAME="schedule", EXPECTED_CONFIG_SHA="")
     assert revisions() == seeded, "A no-op apply added a revision"
     assert [r["id"] for r in record["releases"]] == [row["id"] for row in helmfile_deploy.release_rows(root)]
@@ -457,9 +466,12 @@ def exercise(cfg, context):
     assert record["verifiedStacks"] == ["oci", "otel"] and not upgrades()
     # The prometheus fixture keeps its generated Secret through lookup; without it this diff would change.
     assert len([line for line in helm_log.read_text().splitlines() if line.startswith("diff upgrade")]) == 10
-    # A digest-mode apply restarts each stack's generator before that stack's checks (parity with the scripts).
-    restarts = [i for i, c in enumerate(commands) if "restart" in c]
-    assert record["generatorRestarts"] == ["oci", "otel"] and [commands[i][2] for i in restarts] == ["default", "jaeger"]
+    # Nothing restarts a generator: its committed script checksum is unchanged, so a digest-mode
+    # no-op leaves each generator's Deployment generation and pod template as they were.
+    assert not [c for c in commands if "restart" in c] and "generatorRestarts" not in record
+    assert generator_templates() == generators, "A no-op apply changed a trace generator"
+    assert all(template["metadata"]["annotations"][companion_values.CHECKSUM] == companion_values.script_checksum(ns)
+               for ns, (_, template) in generators.items()), generators
     assert fingerprints() == {name: deploy.fingerprint(name, root) for name in deploy.COMPONENTS}
     assert "| default/jaeger | deployed | 1 | apply | 1 | no |" in summary.read_text()
 
@@ -619,7 +631,7 @@ def exercise(cfg, context):
             assert image["reference"] == f"docker.io/{LIVE_REPOS[workload]}:{LIVE_TAG}", image
             assert image["digest"].startswith("sha256:") and image["sourceCommit"] == LIVE_TAG, image
     assert "sha256" not in (root / helmfile_deploy.WORK / helmfile_deploy.LIVE_VALUES).read_text()
-    assert not [c for c in commands if "restart" in c] and record["generatorRestarts"] == [], "Live mode restarted a generator"
+    assert not [c for c in commands if "restart" in c], "Live mode restarted a generator"
     assert record["checks"]["otel"]["readyCertificates"] == [f"{ns}/{name}" for ns, name in expected]
     assert record["checks"]["otel"]["openSearchDataBindingUnchanged"] is True
     assert len(record["checks"]["oci"]["rollouts"]) == 4 and len(record["checks"]["otel"]["rollouts"]) == 8
@@ -692,6 +704,48 @@ def exercise(cfg, context):
     count, managers = replicas("jaeger")
     assert count == 2 and managers and "kubectl-client-side-apply" not in managers, (count, managers)
 
+    # 8. A changed generator script rolls its generator exactly once (#203). The values carry a changed
+    # script in the trace-script ConfigMap and its checksum in the pod template, as a committed change
+    # does, and keep the replica count of step 7. The apply replaces the generator with one new ready
+    # ReplicaSet; a second apply of the same values changes nothing.
+    row = {"id": "default/demo-resources", "kind": "companion"}
+    scripted = json.loads(changed_values.read_text())
+    objects = scripted["companions"]["default"]["objects"]
+    script, = [obj for obj in objects if obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == "trace-script"]
+    script["data"] = {name: text + "# rehearsal script change\n" for name, text in script["data"].items()}
+    generator, = [obj for obj in objects if obj["kind"] == "Deployment" and obj["metadata"]["name"] == "trace-generator"]
+    annotations = generator["spec"]["template"]["metadata"]["annotations"]
+    assert annotations[companion_values.CHECKSUM] != companion_values.data_checksum(script["data"])
+    annotations[companion_values.CHECKSUM] = companion_values.data_checksum(script["data"])
+    scripted_values = work / "scripted-companions.json"
+    scripted_values.write_text(json.dumps(scripted))
+
+    def generator_rollout():
+        """The generator's generation and its ReplicaSets with their ready counts, read by the administrator."""
+        deployment = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "deployment", "trace-generator",
+                                                               "-o", "json"]))
+        sets = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "replicaset", "-l",
+                                                         "app=trace-generator", "-o", "json"]))["items"]
+        return deployment["metadata"]["generation"], {rs["metadata"]["name"]: rs["status"].get("readyReplicas", 0)
+                                                      for rs in sets}
+
+    def apply_scripted():
+        applied = helmfile_deploy.helmfile_command(root, row, release_phases.METHODS["deployed"],
+                                                   scripted_values, scripted_values)
+        subprocess.run([str(arg) for arg in applied], cwd=root, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(ctl + ["-n", "default", "rollout", "status", "deployment/trace-generator", "--timeout=5m"],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    generation, before = generator_rollout()
+    apply_scripted()
+    rolled, after = generator_rollout()
+    new = sorted(set(after) - set(before))
+    assert rolled == generation + 1 and len(new) == 1 and after[new[0]] == 2, (generation, before, rolled, after)
+    revision = revisions()["default/demo-resources"]
+    apply_scripted()
+    assert generator_rollout() == (rolled, after), "A second apply of the same script rolled the generator again"
+    assert revisions()["default/demo-resources"] == revision
+
     print(json.dumps({"ranAsDeployer": True, "companionsInstalledByPlainHelmInstall": 4, "noOpNewRevisions": 0,
                       "noOpVerifiedStacks": ["oci", "otel"], "failedEmptyDiffSynced": True,
                       "atomicMapsToRollbackOnFailure": True, "pendingBlockedBeforeAnyWrite": True,
@@ -703,7 +757,8 @@ def exercise(cfg, context):
                       "liveApplyNoOp": True, "runningImagesMatchedLiveReferences": True,
                       "unforcedCompanionConflictLeftTheReleaseFailed": True,
                       "forcedSyncRecoveredItAndHelmOwnsTheField": True,
-                      "forcedApplyChangedADeployedCompanion": True}))
+                      "forcedApplyChangedADeployedCompanion": True,
+                      "changedScriptRolledTheGeneratorOnce": True}))
 
 
 if __name__ == "__main__":

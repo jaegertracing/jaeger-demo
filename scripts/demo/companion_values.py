@@ -39,9 +39,14 @@ def generator_data(namespace, root=ROOT):
     return {Path(path).name: (root / "examples" / path).read_bytes().decode("utf-8") for path in GENERATORS[namespace]}
 
 
+def data_checksum(data):
+    """The SHA-256 of a trace-script ConfigMap's data, as a pod template commits it."""
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def script_checksum(namespace, root=ROOT):
-    data = json.dumps(generator_data(namespace, root), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+    return data_checksum(generator_data(namespace, root))
 
 
 def source_values(root=ROOT):

@@ -702,9 +702,10 @@ main() {
   if deploy_jaeger_stack; then
     if [[ "$MODE" == "upgrade" ]]; then
       check_handover || return 1
+      # The Deployment check comes first, so a refused upgrade has labeled nothing.
+      require_deployment_in_helm_release jaeger jaeger-hotrod jaeger || return 1
       adopt_resource_for_helm_release jaeger serviceaccount jaeger-hotrod jaeger
       adopt_resource_for_helm_release jaeger service jaeger-hotrod jaeger
-      require_deployment_in_helm_release jaeger jaeger-hotrod jaeger
     fi
 
     log "Deploying Jaeger image ${JAEGER_IMAGE_REPOSITORY}:${JAEGER_IMAGE_TAG}"

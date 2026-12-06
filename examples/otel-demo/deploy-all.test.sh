@@ -442,7 +442,8 @@ run_hotrod_upgrade() {
     verified_chart() { printf "/verified/%s-%s.tgz" "$1" "$2"; }
     wait_for_deployment() { :; }
     wait_for_service_endpoints() { :; }
-    adopt_resource_for_helm_release() { :; }
+    # With "real-adopt", the ServiceAccount and Service adoption runs as written.
+    [[ "$4" == real-adopt ]] || adopt_resource_for_helm_release() { :; }
     deploy_ingress() { :; }
     bash() { :; }
     kubectl() {
@@ -464,7 +465,7 @@ run_hotrod_upgrade() {
       fi
     }
     main
-  ' _ "$SCRIPT" "$1" "${3:-}" 2>&1
+  ' _ "$SCRIPT" "$1" "${3:-}" "${4:-}" 2>&1
 }
 
 testManualUpgradeUpdatesAnOwnedHotrodDeploymentInPlace() {
@@ -495,6 +496,25 @@ testManualUpgradeStopsBeforeHelmOnAHotrodDeploymentOutsideTheRelease() {
       fi
     done
   done
+}
+
+testARefusedHotrodUpgradeAdoptsNothing() {
+  local owner output rc
+  # With the real adoption helper, an unlabeled ServiceAccount and Service would be
+  # labeled and annotated; the Deployment check must stop the run before that.
+  for owner in Helm/default/jaeger Helm/jaeger/foreign ""; do
+    output=$(run_hotrod_upgrade "$owner" workflow_dispatch "" real-adopt)
+    rc=$?
+    assertNotEquals "owner '$owner'" 0 "$rc"
+    assertNotContains "owner '$owner' labeled an object" "$output" "kubectl label"
+    assertNotContains "owner '$owner' annotated an object" "$output" "kubectl annotate"
+    assertNotContains "$output" "helm upgrade"
+  done
+  # An owned Deployment still lets the adoption run before Helm.
+  output=$(run_hotrod_upgrade Helm/jaeger/jaeger workflow_dispatch "" real-adopt)
+  assertEquals "an owned HotROD upgrade proceeds" 0 "$?"
+  assertContains "$output" "kubectl label serviceaccount jaeger-hotrod"
+  assertContains "$output" "--wait --atomic jaeger "
 }
 
 testManualUpgradeWithoutAHotrodDeploymentLetsHelmCreateIt() {

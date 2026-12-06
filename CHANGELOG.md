@@ -24,6 +24,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The kind fixture pins in CI have one definition. The `adoption`,
+  `deployer-access` and `operations` jobs read the kind version, its SHA-256 and
+  the `kindest/node` image from a workflow-level `env`, and the
+  `Renovate discovery` check runs the pinned `ghcr.io/renovatebot/renovate`
+  image, which Renovate updates itself
+  ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
+  fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
+
 - The kube-prometheus-stack chart pin moves from 93.11.1 to 94.2.2, a major
   version for the node-exporter chart 6.0.0, whose default arguments move from
   `extraArgs` to `defaultArgs`; the demo sets neither, and node-exporter runs

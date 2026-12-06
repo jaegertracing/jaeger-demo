@@ -711,6 +711,48 @@ def exercise(cfg, context):
     count, managers = replicas("jaeger")
     assert count == 2 and managers and "kubectl-client-side-apply" not in managers, (count, managers)
 
+    # 8. A changed generator script rolls its generator exactly once (#203). The values carry a changed
+    # script in the trace-script ConfigMap and its checksum in the pod template, as a committed change
+    # does, and keep the replica count of step 7. The apply replaces the generator with one new ready
+    # ReplicaSet; a second apply of the same values changes nothing.
+    row = {"id": "default/demo-resources", "kind": "companion"}
+    scripted = json.loads(changed_values.read_text())
+    objects = scripted["companions"]["default"]["objects"]
+    script, = [obj for obj in objects if obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == "trace-script"]
+    script["data"] = {name: text + "# rehearsal script change\n" for name, text in script["data"].items()}
+    generator, = [obj for obj in objects if obj["kind"] == "Deployment" and obj["metadata"]["name"] == "trace-generator"]
+    annotations = generator["spec"]["template"]["metadata"]["annotations"]
+    assert annotations[companion_values.CHECKSUM] != companion_values.data_checksum(script["data"])
+    annotations[companion_values.CHECKSUM] = companion_values.data_checksum(script["data"])
+    scripted_values = work / "scripted-companions.json"
+    scripted_values.write_text(json.dumps(scripted))
+
+    def generator_rollout():
+        """The generator's generation and its ReplicaSets with their ready counts, read by the administrator."""
+        deployment = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "deployment", "trace-generator",
+                                                               "-o", "json"]))
+        sets = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "replicaset", "-l",
+                                                         "app=trace-generator", "-o", "json"]))["items"]
+        return deployment["metadata"]["generation"], {rs["metadata"]["name"]: rs["status"].get("readyReplicas", 0)
+                                                      for rs in sets}
+
+    def apply_scripted():
+        applied = helmfile_deploy.helmfile_command(root, row, release_phases.METHODS["deployed"],
+                                                   scripted_values, scripted_values)
+        subprocess.run([str(arg) for arg in applied], cwd=root, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(ctl + ["-n", "default", "rollout", "status", "deployment/trace-generator", "--timeout=5m"],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    generation, before = generator_rollout()
+    apply_scripted()
+    rolled, after = generator_rollout()
+    new = sorted(set(after) - set(before))
+    assert rolled == generation + 1 and len(new) == 1 and after[new[0]] == 2, (generation, before, rolled, after)
+    revision = revisions()["default/demo-resources"]
+    apply_scripted()
+    assert generator_rollout() == (rolled, after), "A second apply of the same script rolled the generator again"
+    assert revisions()["default/demo-resources"] == revision
+
     # Across every run and command above, as the deployer: none named the retained ConfigMap, and the
     # object is the one the fixture created, at the same version and with the same data.
     assert not named, named
@@ -727,7 +769,8 @@ def exercise(cfg, context):
                       "liveApplyNoOp": True, "runningImagesMatchedLiveReferences": True,
                       "unforcedCompanionConflictLeftTheReleaseFailed": True,
                       "forcedSyncRecoveredItAndHelmOwnsTheField": True,
-                      "forcedApplyChangedADeployedCompanion": True}))
+                      "forcedApplyChangedADeployedCompanion": True,
+                      "changedScriptRolledTheGeneratorOnce": True}))
 
 
 if __name__ == "__main__":

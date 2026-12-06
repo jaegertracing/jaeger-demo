@@ -25,6 +25,13 @@ STATE = ROOT / ".helmfile-locked.yaml"
 TARGET = ["--kube-version", "1.37.0", "--include-crds"]
 # Both hosted demos deploy this one Jaeger UI configuration.
 UI_CONFIG = "examples/shared/ui-config.json"
+# Checkouts from before #212 keep the file under the OCI example; a base render of one reads it there.
+LEGACY_UI_CONFIG = "examples/oci/ui-config.json"
+
+
+def ui_config(root=ROOT):
+    shared = root / UI_CONFIG
+    return shared if shared.exists() else root / LEGACY_UI_CONFIG
 # Exercise digit-only tags, independent pins, tag-only adoption and digest promotion.
 IMAGES = {
     "oci": {
@@ -68,7 +75,7 @@ def legacy_jaeger(stack, root=ROOT):
         for key, value in IMAGES[stack][name].items():
             overrides.append(f"{field}.image.{key}={value}")
     flags = ["-f", directory / "jaeger-values.yaml", "--set-file", f"userconfig={directory / config}",
-             "--set-file", f"uiconfig={root / UI_CONFIG}"]
+             "--set-file", f"uiconfig={ui_config(root)}"]
     for override in overrides:
         flags.extend(["--set", override])
     return flags

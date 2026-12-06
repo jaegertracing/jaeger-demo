@@ -46,3 +46,27 @@ class SharedUIConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaseRenderUiConfigTest(unittest.TestCase):
+    def test_a_base_render_of_an_older_checkout_reads_the_ui_config_where_that_checkout_keeps_it(self):
+        import sys
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "rehearsals/helmfile-applications"))
+        try:
+            import equivalence
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(deploy.ROOT / equivalence.UI_CONFIG, equivalence.ui_config())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "examples/oci").mkdir(parents=True)
+            (root / equivalence.LEGACY_UI_CONFIG).write_text("{}")
+            # A checkout from before the shared path renders from its own file.
+            self.assertEqual(root / equivalence.LEGACY_UI_CONFIG, equivalence.ui_config(root))
+            for stack in ("oci", "otel"):
+                self.assertIn(f"uiconfig={root / equivalence.LEGACY_UI_CONFIG}", equivalence.legacy_jaeger(stack, root))
+            (root / "examples/shared").mkdir()
+            (root / equivalence.UI_CONFIG).write_text("{}")
+            # Once the shared file exists, it is the one rendered.
+            self.assertEqual(root / equivalence.UI_CONFIG, equivalence.ui_config(root))

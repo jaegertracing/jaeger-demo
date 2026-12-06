@@ -33,11 +33,11 @@ COMPONENTS = {
         "jaeger-values.yaml", "jaeger-config.yaml", "jaeger-query-service.yaml",
         "load-generator.yaml", "../trace-generator/generate_traces.py",
         "ingress/ingress-jaeger.yaml", "ingress/ingress-opensearch.yaml",
-        "ingress/ingress-otel-demo.yaml",
+        "ingress/ingress-otel-demo.yaml", "../shared/ui-config.json",
     ]),
     "otel-demo": ("otel", "otel-demo", ["otel-demo-values.yaml"]),
     "oci-jaeger": ("oci", "jaeger", [
-        "jaeger-values.yaml", "config.yaml", "ui-config.json", "ingress.yaml",
+        "jaeger-values.yaml", "config.yaml", "../shared/ui-config.json", "ingress.yaml",
         "load-generator/load-generator.yaml", "../trace-generator/generate_traces.py",
     ]),
     "oci-monitoring": ("oci", "monitoring", ["monitoring-values.yaml", "prometheus-svc.yaml"]),

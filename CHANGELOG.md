@@ -41,6 +41,20 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   images and deployer role are unchanged
   ([#239](https://github.com/jaegertracing/jaeger-demo/pull/239)).
 
+- The OCI demo's trace generator runs on `python:3.15.2` instead of `3.15.1`,
+  pinned to the digest of the tag's rebuild of December 6, so the next
+  deployment replaces its Pod. The OpenTelemetry demo's generator keeps
+  `python:3.15.1-slim`
+  ([#231](https://github.com/jaegertracing/jaeger-demo/pull/231)).
+
+- The Jaeger UI configuration that both hosted demos deploy moved from
+  `examples/oci/ui-config.json` to `examples/shared/ui-config.json`. Its content
+  and the rendered `ui-config` ConfigMaps are unchanged; both deploy scripts,
+  both `jaeger` releases in `helmfile.yaml` and the smoke check read the new
+  path, and a test fails when either stack points anywhere else
+  ([#212](https://github.com/jaegertracing/jaeger-demo/pull/212),
+  fixes [#202](https://github.com/jaegertracing/jaeger-demo/issues/202)).
+
 - The trace generators are no longer restarted on every deployment. Each
   generator Deployment commits the SHA-256 of its `trace-script` ConfigMap data
   as a `checksum/trace-script` pod template annotation, so a generator rolls only

@@ -32,6 +32,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
   fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
 
+- A manual scripts-engine upgrade of OTel Jaeger no longer deletes the
+  `jaeger/jaeger-hotrod` Deployment before `helm upgrade`. It checks that the
+  Deployment belongs to Helm release `jaeger/jaeger`, as scheduled runs already
+  did, and upgrades HotROD in place; a Deployment the release does not own stops
+  the run before Helm
+  ([#210](https://github.com/jaegertracing/jaeger-demo/pull/210),
+  fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
+
 ## 2026-12-05
 
 ### Added
@@ -212,14 +220,6 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 
 ### Changed
-
-- A manual scripts-engine upgrade of OTel Jaeger no longer deletes the
-  `jaeger/jaeger-hotrod` Deployment before `helm upgrade`. It checks that the
-  Deployment belongs to Helm release `jaeger/jaeger`, as scheduled runs already
-  did, and upgrades HotROD in place; a Deployment the release does not own stops
-  the run before Helm
-  ([#210](https://github.com/jaegertracing/jaeger-demo/pull/210),
-  fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
 
 - `docs/MIGRATION.md` records the apply that deployed the companion conflict fix
   and moved `default/demo-resources` from `failed` to `deployed`, with the

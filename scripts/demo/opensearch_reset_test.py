@@ -65,8 +65,9 @@ class Cluster:
             if self.rollout_error:
                 raise subprocess.CalledProcessError(1, args, stderr="rollout failed")
             return self.answer(args)
+        # Every request reads the operator's credentials file inside the container; none carries a password.
         prefix = ["kubectl", "-n", "opensearch", "exec", "opensearch-cluster-single-0", "-c", "opensearch", "--",
-                  "curl", "-fsS", "--max-time", "60", "-X"]
+                  "curl", "-fsS", "--max-time", "60", "-K", "/usr/share/opensearch/config/operator/curlrc", "-X"]
         assert args[:len(prefix)] == prefix and len(args) == len(prefix) + 2, args
         method, url = args[-2:]
         assert url.startswith("http://localhost:9200/"), url
@@ -332,6 +333,32 @@ class ResetTests(unittest.TestCase):
                 self.assertIn("Restarted jaeger/jaeger after the failed reset", err)
                 self.assertIn(message, err)
                 verify.assert_not_called()
+
+    def test_a_reset_that_reaches_its_deadline_stops_deleting_and_restarts_jaeger(self):
+        restart = ["kubectl", "-n", "jaeger", "rollout", "restart", "deployment/jaeger"]
+        for done_before_deadline in (0, 1, 2):
+            with self.subTest(deleted=done_before_deadline):
+                cluster = Cluster()
+                # The first reading sets the deadline; later ones pass it once this many deletes have been sent.
+                readings = []
+
+                def clock():
+                    readings.append(None)
+                    late = len(readings) > 1 and len(cluster.deletes()) >= done_before_deadline
+                    return 10 ** 6 if late else 0
+                with patch.object(reset, "CLOCK", clock):
+                    status, cluster, _, err, verify = self.invoke(["reset", "--acknowledge", reset.ACKNOWLEDGMENT],
+                                                                  cluster)
+                self.assertEqual(1, status)
+                self.assertEqual(done_before_deadline, len(cluster.deletes()))
+                self.assertIn("Stopped before deleting", err)
+                self.assertIn("Dispatch the reset again", err)
+                rollouts = [call for call in cluster.changes() if "rollout" in call]
+                # A run that deleted something restarts Jaeger; one that deleted nothing changes nothing.
+                self.assertEqual(bool(done_before_deadline), restart in rollouts)
+                verify.assert_not_called()
+        # Before the deadline the reset deletes everything, as the other tests show with the real clock.
+        self.assertGreater(reset.DELETE_START_LIMIT_SECONDS, 0)
 
     def test_a_failed_restart_after_a_partial_reset_keeps_the_original_error(self):
         cluster = Cluster()

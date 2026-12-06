@@ -1294,7 +1294,9 @@ deployer kubeconfig the runbook writes
   not forced, so a companion can still show it there. The first changed field of an adopted companion object failed this
   way until [#222](https://github.com/jaegertracing/jaeger-demo/issues/222), with `kubectl-client-side-apply` as the manager. Helm owns what
   it sets on those objects, but a field a companion manifest later stops setting
-  stays on the object while `kubectl-client-side-apply` still owns it.
+  stays on the object while `kubectl-client-side-apply` still owns it, until the
+  one-time step [drop the client-side apply manager](cutover.md#drop-the-client-side-apply-manager)
+  removes that manager.
 - **Refused** (the record's `outcome`): nothing was written. Fix the input or the
   state the error names. A release in a `pending-*` or `unknown` state, or a
   missing application release, needs an operator before any run continues

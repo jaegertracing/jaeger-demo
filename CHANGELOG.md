@@ -84,6 +84,19 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ## 2026-12-06
 
+### Added
+
+- `scripts/demo/companion_managers.py` plans, and `apply-manager-patches.sh`
+  applies, the one-time removal of the `kubectl-client-side-apply` field manager
+  from the twelve adopted companion objects. Each guarded patch drops that
+  manager's `managedFields` entry and removes the fields only it owned, such as
+  the `requirements.txt` key the generators no longer use and the `kubectl` apply
+  annotation, without restarting anything. From then on a field a companion
+  manifest drops is removed by Helm's next apply. The deploy rehearsal runs the
+  step as the deployer, and the runbook has the commands
+  ([#246](https://github.com/jaegertracing/jaeger-demo/pull/246),
+  fixes [#228](https://github.com/jaegertracing/jaeger-demo/issues/228)).
+
 ### Changed
 
 - The kind fixture pins in CI have one definition. The `adoption`,

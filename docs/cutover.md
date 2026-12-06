@@ -1023,6 +1023,63 @@ record. The human verification of this result is the phase 6 exit; record it in
 [MIGRATION.md](MIGRATION.md). Keep the schedule paused until the `mode: digest`
 change of phase 7.
 
+### Drop the client-side apply manager
+
+The scripts created the twelve companion objects with `kubectl apply`, so the field
+manager `kubectl-client-side-apply` owns the fields that apply set. Helm stores the
+companion releases with server-side apply, which removes a field a manifest stops
+setting only when no other manager owns it. While that manager remains, a field a
+companion manifest drops stays on the live object, and the run still succeeds
+([#228](https://github.com/jaegertracing/jaeger-demo/issues/228)). This one-time
+step drops that manager's entry from `metadata.managedFields` of each object and,
+in the same patch, removes every field that only it owns: such a field is in no
+rendered manifest. The other managers stay, Helm's and the other `kubectl` ones
+(the ownership patches and earlier rollout restarts). The `kubectl` apply
+annotation `kubectl.kubernetes.io/last-applied-configuration` is one of those
+fields and is removed; a later `kubectl apply` of the scripts engine treats the
+object as never applied by it and merges. No object is deleted or recreated, and
+no pod template changes, so nothing restarts.
+
+Run it from the operator shell of [Helmfile adoption](#helmfile-adoption), with no
+deployment run queued or in progress. The planner reads all twelve objects by name
+with their managed fields, as the deployer, and stops for review on a field only
+that manager owns that is not a ConfigMap data key, a label or an annotation:
+
+<!-- not-rehearsed: the helmfile-deploy rehearsal runs the same planner and script as the deployer -->
+```bash
+bash -euo pipefail <<'EOF'
+: "${RECORD:?}" "${KUBECONFIG:?}" "${CONTEXT:?}"
+python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
+  > "$RECORD/managers.json"
+jq -r '.[] | "\(.namespace)/\(.kind)/\(.name): " +
+  (if (.patch | length) == 0 then "no change" else ([.patch[] | select(.op == "remove") | .path] |
+    if length == 0 then "manager only" else join(", ") end) end)' \
+  "$RECORD/managers.json"
+EOF
+```
+
+Review the removals: each names a field that no manifest sets. Record each object's
+UID, the Deployments' generation and the generator ReplicaSets before you apply.
+Then apply the plan, which needs only `patch` on the named objects, and plan again;
+the second plan must hold only empty patches:
+
+<!-- not-rehearsed: the helmfile-deploy rehearsal runs the same planner and script as the deployer -->
+```bash
+bash -euo pipefail <<'EOF'
+: "${RECORD:?}" "${KUBECONFIG:?}" "${CONTEXT:?}"
+bash scripts/demo/apply-manager-patches.sh "$RECORD/managers.json" "$KUBECONFIG" "$CONTEXT"
+python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
+  | jq -e 'length == 12 and all(.[]; .patch == [])'
+EOF
+```
+
+Each patch tests the UID and resource version it was planned for, so a plan made
+before another write fails without a change; plan again and apply the new plan.
+The script refuses a plan that holds anything but the guarded `managedFields`
+replacement and the removal of a data key, label or annotation. Afterwards the
+UIDs, generations and ReplicaSets must be as recorded, and the next digest-mode
+apply must report the four `demo-resources` releases unchanged.
+
 ### Recover a failed release
 
 A release is `failed` when its last Helm transaction failed: the record's `error`

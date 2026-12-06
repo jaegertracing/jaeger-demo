@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import companion_managers  # noqa: E402
 import companion_values  # noqa: E402
 import deploy  # noqa: E402
 import deployer_access  # noqa: E402
@@ -753,6 +754,66 @@ def exercise(cfg, context):
     assert generator_rollout() == (rolled, after), "A second apply of the same script rolled the generator again"
     assert revisions()["default/demo-resources"] == revision
 
+    # 9. The kubectl-client-side-apply manager leaves a dropped field on the object (#228). Seed one the
+    # way the scripts' kubectl apply did, see that Helm's apply leaves it, then drop the manager as the
+    # deployer with the reviewed plan. The cleanup changes no UID, generation or ReplicaSet, removes the
+    # stale key, and from then on a field that the values drop is removed by Helm's next apply.
+    def live_object(ns, kind, name):
+        return json.loads(subprocess.check_output(ctl + ["-n", ns, "get", kind, name, "--show-managed-fields",
+                                                         "-o", "json"]))
+
+    def companions():
+        allowlist = yaml.safe_load(companion_managers.ALLOWLIST.read_text())
+        return [(ns, kind, name) for ns, kinds in allowlist.items() for kind, names in kinds.items() for name in names]
+
+    def identities():
+        return {key: (obj["metadata"]["uid"], obj["metadata"].get("generation"))
+                for key in companions() for obj in [live_object(*key)]}
+
+    def managers_of(ns, kind, name):
+        return {entry["manager"] for entry in live_object(ns, kind, name)["metadata"]["managedFields"]}
+
+    def apply_values(values):
+        applied = helmfile_deploy.helmfile_command(root, row, release_phases.METHODS["deployed"], values, values)
+        subprocess.run([str(arg) for arg in applied], cwd=root, check=True, stdout=subprocess.DEVNULL)
+
+    script_map = live_object("default", "ConfigMap", "trace-script")
+    seed = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "trace-script", "namespace": "default"},
+            "data": dict(script_map["data"], **{"requirements.txt": "requests\n"})}
+    subprocess.run(ctl + ["-n", "default", "apply", "-f", "-"], input=json.dumps(seed).encode(), check=True,
+                   stdout=subprocess.DEVNULL)
+    apply_values(scripted_values)
+    assert "requirements.txt" in live_object("default", "ConfigMap", "trace-script")["data"]
+    holders = [key for key in companions() if companion_managers.MANAGER in managers_of(*key)]
+    assert ("default", "ConfigMap", "trace-script") in holders and ("default", "Deployment", "trace-generator") in holders
+    before, rollout = identities(), generator_rollout()
+    plan = companion_managers.plan(str(deployer), context)
+    script_patch, = [item["patch"] for item in plan if (item["namespace"], item["name"]) == ("default", "trace-script")]
+    assert {"op": "remove", "path": "/data/requirements.txt"} in script_patch, script_patch
+    plan_file = work / "manager-plan.json"
+    plan_file.write_text(json.dumps(plan))
+    subprocess.run(["bash", str(root / "scripts/demo/apply-manager-patches.sh"), str(plan_file), str(deployer), context],
+                   check=True, stdout=subprocess.DEVNULL)
+    assert not [key for key in companions() if companion_managers.MANAGER in managers_of(*key)]
+    assert identities() == before and generator_rollout() == rollout, "Dropping the manager changed an object"
+    assert "requirements.txt" not in live_object("default", "ConfigMap", "trace-script")["data"]
+    assert all(item["patch"] == [] for item in companion_managers.plan(str(deployer), context))
+    # The same plan again is stale and refused without a write.
+    stale_run = subprocess.run(["bash", str(root / "scripts/demo/apply-manager-patches.sh"), str(plan_file),
+                                str(deployer), context], capture_output=True)
+    assert stale_run.returncode != 0 and identities() == before
+    # Now a field the values add and then drop is gone after the second apply.
+    extra = json.loads(scripted_values.read_text())
+    extra_map, = [obj for obj in extra["companions"]["default"]["objects"]
+                  if obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == "trace-script"]
+    extra_map["data"]["rehearsal.txt"] = "dropped next\n"
+    extra_values = work / "extra-companions.json"
+    extra_values.write_text(json.dumps(extra))
+    apply_values(extra_values)
+    assert "rehearsal.txt" in live_object("default", "ConfigMap", "trace-script")["data"]
+    apply_values(scripted_values)
+    assert "rehearsal.txt" not in live_object("default", "ConfigMap", "trace-script")["data"], "Helm left a dropped key"
+
     # Across every run and command above, as the deployer: none named the retained ConfigMap, and the
     # object is the one the fixture created, at the same version and with the same data.
     assert not named, named
@@ -770,7 +831,8 @@ def exercise(cfg, context):
                       "unforcedCompanionConflictLeftTheReleaseFailed": True,
                       "forcedSyncRecoveredItAndHelmOwnsTheField": True,
                       "forcedApplyChangedADeployedCompanion": True,
-                      "changedScriptRolledTheGeneratorOnce": True}))
+                      "changedScriptRolledTheGeneratorOnce": True,
+                      "clientSideApplyManagerDroppedAndDroppedFieldsRemoved": True}))
 
 
 if __name__ == "__main__":

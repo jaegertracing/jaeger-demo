@@ -32,6 +32,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
   fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
 
+- The kube-prometheus-stack chart pin moves from 93.11.1 to 94.2.2, a major
+  version for the node-exporter chart 6.0.0, whose default arguments move from
+  `extraArgs` to `defaultArgs`; the demo sets neither, and node-exporter runs
+  with the same arguments. The next deployment restarts Alertmanager, which no
+  longer mounts a service account token, and narrows the admission webhook
+  hook's ClusterRole and Role to the named webhook objects. The operator, CRDs,
+  images and deployer role are unchanged
+  ([#239](https://github.com/jaegertracing/jaeger-demo/pull/239)).
+
 ## 2026-12-05
 
 ### Added

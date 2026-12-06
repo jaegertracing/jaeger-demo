@@ -95,16 +95,20 @@ implicit kubectl and Helm namespace must be `default`. It requires every target
 chart object, generator, supplemental Service/Ingress and the shared
 `default/jaeger-demo-deployment-revisions` ConfigMap to exist and be readable.
 A denied read is a failure, not evidence that an object is absent. OCI refuses its
-ordinary uninstall/reinstall fallback; OTel repeats the check before HotROD
-replacement. Both handover Helm commands omit `--install`, and OTel also omits
+ordinary uninstall/reinstall fallback; OTel repeats the check before it reads
+HotROD's Helm ownership. Both handover Helm commands omit `--install`, and OTel also omits
 `--create-namespace`. OTel ingress apply and certificate-read errors fail the run.
 
 These guards do not compare full live manifests or authorize a new resource set.
 Before dispatch, compare captured current, desired and rollback object sets, chart
 hooks, exact image references and prior release revisions in the frozen record.
-The only accepted application-object deletion/recreation is OTel's
-`jaeger/jaeger-hotrod` Deployment. Missing objects, new hooks, unexplained revision
-changes or failed/pending releases require a separate repair and fresh verification.
+No application object is deleted and recreated. The OTel script requires the
+`jaeger/jaeger-hotrod` Deployment to belong to Helm release `jaeger/jaeger` and
+upgrades it in place; until
+[#201](https://github.com/jaegertracing/jaeger-demo/issues/201) a manual run
+deleted it first. Missing objects,
+new hooks, unexplained revision changes or failed/pending releases require a
+separate repair and fresh verification.
 Drain old writers first and keep the new workflow serialized. Verify cluster
 identity, expected certificates and public TLS independently; readable certificate
 summaries alone do not prove TLS health.
@@ -114,7 +118,6 @@ Check effective access using the actual new CI principal before its first write:
 | Capability | Initial handover requirement |
 | --- | --- |
 | Existing chart and supplemental objects | Named `get,patch`; chart/watcher workload reads include `list,watch` and dependent status resources |
-| OTel HotROD replacement | Named Deployment `delete` plus Deployment `create` in `jaeger`; native RBAC cannot name-limit top-level create |
 | Helm storage in `default` and `jaeger` | Secret `get,list,create`; `update,delete` restricted to individually listed retained Jaeger revisions and the next upgrade/rollback revisions |
 | OTel diagnostics and TLS summaries | Service list in `kube-system`, relevant Namespace reads and Certificate list in `jaeger`, `opensearch`, `otel-demo` |
 | Excluded mutations | Other application deletes/updates, OpenSearch Pod deletion, exec/port-forward, namespaces, storage, RBAC, CRDs/webhooks and AI ingress |
@@ -128,7 +131,6 @@ rollback and history pruning in the permission rehearsal. For example:
 ```bash
 # Expected yes under the apply principal:
 kubectl auth can-i patch deployments.apps/jaeger --namespace default
-kubectl auth can-i delete deployments.apps/jaeger-hotrod --namespace jaeger
 kubectl auth can-i create deployments.apps --namespace jaeger
 kubectl auth can-i list services --namespace kube-system
 # Expected no:
@@ -221,10 +223,12 @@ not authorized to rebuild the installation or repair missing unrelated objects.
    public-behavior checks still cover the existing six-release installation.
    The Jaeger-only scope does not invoke the OpenSearch upgrade path.
 6. Verify actual changes and all health checks in [releases.md](releases.md). The
-   extracted scripts retain unconditional generator restarts and OTel HotROD
-   Deployment replacement; review those expected effects rather than claiming this
-   script handover preserves all pod or Deployment identities. Unchanged identity
-   and pod-template adoption tests belong to [Helmfile adoption](#helmfile-adoption).
+   extracted scripts no longer restart the trace generators
+   ([#203](https://github.com/jaegertracing/jaeger-demo/issues/203)) or replace the
+   OTel HotROD Deployment: the OTel script checks HotROD's Helm ownership and
+   upgrades it in place ([#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
+   Unchanged identity and pod-template adoption tests belong to
+   [Helmfile adoption](#helmfile-adoption).
 7. Keep the daily script schedule disabled after the two manual runs. Their success
    verifies only the selected Jaeger components, not the schedule's selection or
    permissions. Obtain the separate scope/access decision described below before
@@ -411,7 +415,7 @@ The invariants hold throughout:
   not atomic.
 - [helmfile/images.yaml](../helmfile/images.yaml) stays `mode: live` for the whole
   adoption: the engine renders exactly the image references that run, and a
-  live-mode apply restarts nothing and is refused before any write if a read-only
+  live-mode apply is refused before any write if a read-only
   diff of any release is not empty. Switching to `digest` is a later, separate
   reviewed pull request ([phase 7](MIGRATION.md#7-promotion-and-acceptance)), and
   `digest` is the committed mode after adoption. A later adoption first needs a
@@ -896,7 +900,7 @@ The engine refuses the install, with no write, unless every allowlisted object o
 `$ns` exists with the ownership the patches added, no release in the four
 namespaces is pending or in an unknown state, and the live drift classification
 of the companion's objects finds nothing but ownership. Then it runs a plain
-`helm install` without `--take-ownership` and restarts nothing
+`helm install` without `--take-ownership`
 ([what a companion install checks](releases.md#helmfile-engine)). Find the run
 on the maintainer's machine:
 
@@ -948,7 +952,7 @@ EOF
 ```
 
 The record must be this run's, at the reviewed commit, and show one plain install
-of an absent release to deployed revision 1, no generator restart and no
+of an absent release to deployed revision 1, no
 fingerprint, both stacks verified where the namespace is an OTel one, and the
 planner must find nothing left to patch:
 
@@ -959,7 +963,7 @@ bash -euo pipefail <<'EOF'
 jq -e --arg ns "$ns" --arg run "$RUN_ID" --arg commit "$REVIEWED_COMMIT" '
   .run == $run and .configCommit == $commit and .event == "workflow_dispatch"
   and .outcome == "succeeded" and .operation == "install-companion"
-  and .companionNamespace == $ns and .generatorRestarts == [] and .fingerprints == []
+  and .companionNamespace == $ns and .fingerprints == []
   and .verifiedStacks == (if $ns == "default" then ["oci"] else ["oci", "otel"] end)
   and ([.releases[] | [.id, .statusBefore, .method, .revisionAfter, .statusAfter]]
        == [[$ns + "/demo-resources", "absent", "install", 1, "deployed"]])' \
@@ -1012,7 +1016,7 @@ jq -e --arg run "$RUN_ID" --arg commit "$REVIEWED_COMMIT" '
   .run == $run and .configCommit == $commit and .event == "workflow_dispatch"
   and .outcome == "succeeded" and .operation == "apply" and .imageMode == "live"
   and .compatibility == "live: not revalidated" and .verifiedStacks == ["oci", "otel"]
-  and .generatorRestarts == [] and (.releases | length) == 10 and (.fingerprints | length) == 5
+  and (.releases | length) == 10 and (.fingerprints | length) == 5
   and all(.releases[]; .statusBefore == "deployed" and .method == "apply" and .changed == false
           and .revisionAfter == .revisionBefore)' "$RECORD/runs/$RUN_ID-$RUN_ATTEMPT/deploy-record.json"
 jq '.images' "$RECORD/runs/$RUN_ID-$RUN_ATTEMPT/deploy-record.json"

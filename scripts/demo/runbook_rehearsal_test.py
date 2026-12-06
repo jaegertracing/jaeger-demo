@@ -53,7 +53,7 @@ class SettleGeneratorsTest(unittest.TestCase):
         return reads, clock
 
     def test_reads_both_generator_namespaces(self):
-        self.assertEqual(sorted(exercise.helmfile_deploy.GENERATOR.values()), ["default", "jaeger"])
+        self.assertEqual(sorted(exercise.GENERATOR_NAMESPACES), ["default", "jaeger"])
 
     def test_returns_at_once_when_both_generators_are_settled(self):
         reads, clock = self.settle([{"default": deployment(), "jaeger": deployment(terminating=0)}])

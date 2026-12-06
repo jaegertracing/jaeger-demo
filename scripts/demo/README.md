@@ -60,9 +60,10 @@ A manual run uses it unless it sets `engine=scripts`, and requires
 any step holds the OCI API key, `diff` reports changes read-only, and `reconcile`
 applies all ten releases, OCI before OTel, through `release_phases.py`, verifies
 both stacks even when nothing changed, patches the fingerprints above for each
-verified stack and writes `deploy-record.json`. Only an apply in `digest` image mode
-restarts the trace generators, before each stack's checks; a `live` apply and a
-companion install change no pod template. A companion install first requires every
+verified stack and writes `deploy-record.json`. No run restarts the trace generators:
+each rolls with its companion release when the `checksum/trace-script` annotation in
+its pod template changes ([trace generator script](../../docs/releases.md#trace-generator-script)).
+A `live` apply and a companion install change no pod template. A companion install first requires every
 allowlisted object of its namespace to exist with the reviewed ownership and to show
 no other difference under `live_drift.py`'s classification, and a `live` apply first
 requires an empty read-only `helmfile diff` for every release. After an apply each
@@ -204,7 +205,7 @@ gh variable set DEMO_SMOKE_ENABLED --body true --repo jaegertracing/jaeger-demo
 Known limits:
 
 - The tracking check compares the live Jaeger UI with
-  `examples/oci/ui-config.json` on `main`. After a change to its `tracking`
+  `examples/shared/ui-config.json` on `main`. After a change to its `tracking`
   block merges and until it is deployed, every run fails. Set
   `DEMO_SMOKE_ENABLED` to `false` when merging such a change and restore it
   after deployment.

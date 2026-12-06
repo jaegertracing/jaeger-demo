@@ -32,6 +32,49 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
   fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
 
+- The kube-prometheus-stack chart pin moves from 93.11.1 to 94.2.2, a major
+  version for the node-exporter chart 6.0.0, whose default arguments move from
+  `extraArgs` to `defaultArgs`; the demo sets neither, and node-exporter runs
+  with the same arguments. The next deployment restarts Alertmanager, which no
+  longer mounts a service account token, and narrows the admission webhook
+  hook's ClusterRole and Role to the named webhook objects. The operator, CRDs,
+  images and deployer role are unchanged
+  ([#239](https://github.com/jaegertracing/jaeger-demo/pull/239)).
+
+- The OCI demo's trace generator runs on `python:3.15.2` instead of `3.15.1`,
+  pinned to the digest of the tag's rebuild of December 6, so the next
+  deployment replaces its Pod. The OpenTelemetry demo's generator keeps
+  `python:3.15.1-slim`
+  ([#231](https://github.com/jaegertracing/jaeger-demo/pull/231)).
+
+- The Jaeger UI configuration that both hosted demos deploy moved from
+  `examples/oci/ui-config.json` to `examples/shared/ui-config.json`. Its content
+  and the rendered `ui-config` ConfigMaps are unchanged; both deploy scripts,
+  both `jaeger` releases in `helmfile.yaml` and the smoke check read the new
+  path, and a test fails when either stack points anywhere else
+  ([#212](https://github.com/jaegertracing/jaeger-demo/pull/212),
+  fixes [#202](https://github.com/jaegertracing/jaeger-demo/issues/202)).
+
+- The trace generators are no longer restarted on every deployment. Each
+  generator Deployment commits the SHA-256 of its `trace-script` ConfigMap data
+  as a `checksum/trace-script` pod template annotation, so a generator rolls only
+  when its script changes; both deploy scripts and the Helmfile driver drop
+  their `kubectl rollout restart`, and `generatorRestarts` leaves the deploy
+  record. A change to the shared generator script now needs the annotation
+  updated in both manifests, which a test enforces. The first apply after this
+  change rolls each generator once
+  ([#214](https://github.com/jaegertracing/jaeger-demo/pull/214),
+  fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
+
+- A manual scripts-engine upgrade of OTel Jaeger no longer deletes the
+  `jaeger/jaeger-hotrod` Deployment before `helm upgrade`. It checks that the
+  Deployment belongs to Helm release `jaeger/jaeger`, as scheduled runs already
+  did, and upgrades HotROD in place; a Deployment the release does not own stops
+  the run before Helm and before the HotROD ServiceAccount and Service are
+  adopted
+  ([#210](https://github.com/jaegertracing/jaeger-demo/pull/210),
+  fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
+
 - The Helmfile engine and local checks use Helmfile 1.8.6 instead of 1.8.5,
   with the four archive checksums refreshed from the publisher's checksum file.
   The release fixes a panic on cancel and `--set` handling in `write-values`,

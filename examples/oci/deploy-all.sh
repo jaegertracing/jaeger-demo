@@ -28,7 +28,7 @@ IMAGE_PULL_POLICY="${JAEGER_DEMO_IMAGE_PULL_POLICY:-IfNotPresent}"
 PUBLIC_BASE_URL="${JAEGER_DEMO_PUBLIC_BASE_URL:-https://demo.jaegertracing.io}"
 RUN_PUBLIC_SMOKE_TESTS="${RUN_PUBLIC_SMOKE_TESTS:-false}"
 # renovate: datasource=helm depName=kube-prometheus-stack registryUrl=https://prometheus-community.github.io/helm-charts
-PROMETHEUS_STACK_CHART_VERSION="${PROMETHEUS_STACK_CHART_VERSION:-93.11.1}"
+PROMETHEUS_STACK_CHART_VERSION="${PROMETHEUS_STACK_CHART_VERSION:-94.2.2}"
 CLEAN_UNINSTALL_TIMEOUT="${JAEGER_DEMO_CLEAN_UNINSTALL_TIMEOUT:-10m0s}"
 
 if [[ -n "${EXPECTED_CONFIG_SHA:-}" ]]; then
@@ -181,7 +181,7 @@ if deploy_jaeger; then
       --set hotrod.image.tag="${LOCAL_IMAGE_TAG}"  \
       --set hotrod.image.pullPolicy="Never" \
       --set-file userconfig="./config.yaml" \
-      --set-file uiconfig="./ui-config.json" \
+      --set-file uiconfig="../shared/ui-config.json" \
       -f ./jaeger-values.yaml
   else
     image_args=(
@@ -206,7 +206,7 @@ if deploy_jaeger; then
       --set storage.type=memory \
       "${image_args[@]}" \
       --set-file userconfig="./config.yaml" \
-      --set-file uiconfig="./ui-config.json" \
+      --set-file uiconfig="../shared/ui-config.json" \
       -f ./jaeger-values.yaml
   fi
 
@@ -240,7 +240,8 @@ echo "🔎 Step 6: Verifying rollout status..."
 if deploy_jaeger; then
   kubectl rollout status deployment/jaeger --timeout=5m
   kubectl rollout status deployment/jaeger-hotrod --timeout=5m
-  kubectl rollout restart deployment/trace-generator
+  # The generator rolls only when its pod template changed, which a changed script does
+  # through the checksum/trace-script annotation in load-generator.yaml.
   kubectl rollout status deployment/trace-generator --timeout=5m
 fi
 if deploy_monitoring; then
@@ -291,7 +292,7 @@ echo "📈 Prometheus: http://localhost:9090"
 echo "📊 Grafana: http://localhost:9091"
 echo "🚕 HotROD: http://localhost:8080"
 echo ""
-echo "📝 Note: To apply config.yaml or ui-config.json changes on a local cluster, re-run this script in upgrade mode,"
+echo "📝 Note: To apply config.yaml or ../shared/ui-config.json changes on a local cluster, re-run this script in upgrade mode,"
 echo "then restart Jaeger if the image tag did not change:"
 echo "    ./deploy-all.sh upgrade"
 echo "    kubectl rollout restart deployment/jaeger"

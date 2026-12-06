@@ -33,11 +33,11 @@ COMPONENTS = {
         "jaeger-values.yaml", "jaeger-config.yaml", "jaeger-query-service.yaml",
         "load-generator.yaml", "../trace-generator/generate_traces.py",
         "ingress/ingress-jaeger.yaml", "ingress/ingress-opensearch.yaml",
-        "ingress/ingress-otel-demo.yaml",
+        "ingress/ingress-otel-demo.yaml", "../shared/ui-config.json",
     ]),
     "otel-demo": ("otel", "otel-demo", ["otel-demo-values.yaml"]),
     "oci-jaeger": ("oci", "jaeger", [
-        "jaeger-values.yaml", "config.yaml", "ui-config.json", "ingress.yaml",
+        "jaeger-values.yaml", "config.yaml", "../shared/ui-config.json", "ingress.yaml",
         "load-generator/load-generator.yaml", "../trace-generator/generate_traces.py",
     ]),
     "oci-monitoring": ("oci", "monitoring", ["monitoring-values.yaml", "prometheus-svc.yaml"]),
@@ -101,7 +101,7 @@ def companion_releases(env):
     """Return {namespace: status} for each release namespace whose demo-resources release Helm holds.
 
     A companion release owns the supplemental ingresses, Services and trace generators of its
-    namespace. The stack scripts `kubectl apply` those objects and restart the generators, so
+    namespace. The stack scripts `kubectl apply` those objects, so
     they must not run while one exists in any status. Each namespace is listed on its own, which
     is all the deployer role allows. A listing can omit a release, so a companion it omits is
     read by name, and only Helm's own "not found" counts as absent. Any other failed read raises.

@@ -268,8 +268,9 @@ scripts:
   stops the run before a write.
 - **Order.** The OCI releases and the OCI checks finish before any OTel release is
   touched, and OTel never starts when OCI fails.
-- **Checks.** Each stack is verified even when nothing changed, after its trace
-  generator was restarted. The three OTel Certificates must be present and Ready,
+- **Checks.** Each stack is verified even when nothing changed. Nothing restarts
+  a trace generator; it rolls only when its script checksum changes
+  ([trace generator script](#trace-generator-script)). The three OTel Certificates must be present and Ready,
   which the scripts only log, and each Jaeger and HotROD workload must run the
   image the run validated. The traffic and SPM evidence of each stack must be
   newer than the start of its checks, which adds three to four minutes per stack
@@ -341,7 +342,7 @@ record="deploy-record-$RUN_ID-$RUN_ATTEMPT/deploy-record.json"
 jq -e --arg run "$RUN_ID" '
   .run == $run and .event == "schedule" and .outcome == "succeeded"
   and .operation == "apply" and .imageMode == "digest"
-  and .verifiedStacks == ["oci", "otel"] and .generatorRestarts == ["oci", "otel"]
+  and .verifiedStacks == ["oci", "otel"]
   and (.releases | length) == 10 and all(.releases[]; .statusAfter == "deployed")
   and (.fingerprints | length) == 5' "$record"
 jq -r '.releases[] | [.id, .revisionBefore, .revisionAfter, .changed] | @tsv' "$record"
@@ -463,6 +464,14 @@ What a failed run leaves behind:
   nothing. The credential lacks part of `ops/rbac/deployer.yaml`; an
   administrator applies the role and reruns `check`
   ([deployer access](deployer-access.md)).
+- An OTel Jaeger component that stops with `Upgrade requires deployment
+  jaeger/jaeger-hotrod to belong to Helm release jaeger/jaeger` changed nothing:
+  the script checks the Deployment before it adopts HotROD's ServiceAccount and
+  Service, so it neither upgrades the release nor labels those objects. The
+  script no longer deletes that Deployment so that Helm can recreate it; it
+  upgrades HotROD in place and refuses a Deployment the release does not own. Read the object's `app.kubernetes.io/managed-by` label and
+  `meta.helm.sh/release-name` and `release-namespace` annotations, find out what
+  created it, and repair the ownership under review before a rerun.
 - A re-run of a scheduled run deploys only at the current `main` commit. After a
   later merge, wait for the next scheduled run or dispatch manually.
 
@@ -903,7 +912,7 @@ The scripts engine refuses to run while Helm holds a `demo-resources` companion
 release in any of the four release namespaces
 ([#158](https://github.com/jaegertracing/jaeger-demo/issues/158)). The companions
 own the supplemental ingresses, Services and trace generators, and the scripts
-would `kubectl apply` those objects and restart the generators.
+would `kubectl apply` those objects.
 `deploy.py` checks before its first write, on every route it has: a scheduled
 run, a manual dispatch, the reviewed handover and a clean reinstall.
 
@@ -920,8 +929,8 @@ run, a manual dispatch, the reviewed handover and a clean reinstall.
 - **What a refused run looks like.** **Reconcile demo components** fails with an
   error annotation that names each namespace holding a companion release and its
   status, and says that the Helmfile engine is required. The run has read the
-  releases and written nothing: no `kubectl apply`, no `helm upgrade`, no
-  generator restart and no fingerprint. Dispatch again with `engine=helmfile`
+  releases and written nothing: no `kubectl apply`, no `helm upgrade` and no
+  fingerprint. Dispatch again with `engine=helmfile`
   and `expected_config_sha`, as below. A release read that fails, for example on
   a denied request, stops the run the same way and is never taken as an absent
   release.
@@ -991,7 +1000,7 @@ is missing, differs in a way the report cannot explain, or was never adopted
 refuses the install. A changed generator pod template is such a difference. A
 companion install selects, validates and reads no image (the workflow skips
 **Resolve and validate images** and the record says `not used: install-companion`)
-and restarts nothing, so no pod template changes. A scheduled run never installs.
+and changes no pod template. A scheduled run never installs.
 
 ### Images
 
@@ -1092,10 +1101,9 @@ the pinned tools for every Helm and Helmfile call:
    `deployed` afterwards, or the run fails there. There is no global
    `--rollback-on-failure`: Helmfile passes it to Helm only for the two Jaeger
    releases, which set `atomic: true`.
-4. On an apply in `digest` mode only, restarts the stack's trace generator and waits
-   for it before the stack's checks, as the scripts do until
-   [#2](https://github.com/jaegertracing/jaeger-demo/issues/2). A `live` mode apply
-   and a companion install are adoption steps and restart nothing.
+4. Restarts nothing, in either image mode. A trace generator rolls with its
+   companion release, and only when the script checksum in its pod template
+   changed ([trace generator script](#trace-generator-script)).
 5. Verifies each stack even when nothing changed, and records it as verified as soon
    as its checks pass. Right after the rollouts of an apply, each Jaeger and HotROD
    Deployment of the stack must run exactly the expected reference, and each of its
@@ -1116,7 +1124,7 @@ the pinned tools for every Helm and Helmfile call:
    the OTel namespaces. OTel never starts when OCI fails.
 
    Each stack's `stack_health.py` evidence must be newer than the start of that
-   stack's checks, which is after its last release and its generator restart
+   stack's checks, which is after its last release
    ([#160](https://github.com/jaegertracing/jaeger-demo/issues/160)): a `frontend`
    or `checkout` server span without an error status started after it, and the SPM bucket with positive
    server calls and finite latency is one whose whole two-minute rate window began
@@ -1266,7 +1274,7 @@ revision before, method, revision after and whether it changed, the stack check
 results with the running image references, the time each stack's health
 evidence had to be newer than (`evidenceSince`, written before the stack's checks
 start, so a failed verification keeps it; a passed check repeats it as
-`evidenceSinceUTC`), the generator restarts, the patched
+`evidenceSinceUTC`), the patched
 fingerprints and the outcome. When Helm's history cannot be read after a write,
 the revision after and `changed` are recorded as unknown (`null`), never as a
 change. A refusing adoption gate is recorded with its name (`live-diff` or
@@ -1564,6 +1572,33 @@ are not part of this repository. The cluster-side removal of its objects is
 described in [executor retirement](executor-retirement.md).
 
 <a id="merging-a-change-to-guarded-files"></a>
+
+## Trace generator script
+
+Each stack's `trace-generator` Deployment reads its script from the `trace-script`
+ConfigMap. A changed ConfigMap rolls no Pod, so each Deployment commits the SHA-256
+of that ConfigMap's data as the `checksum/trace-script` annotation of its pod
+template, in `examples/oci/load-generator/load-generator.yaml` and
+`examples/otel-demo/load-generator.yaml`. A changed script is then a changed pod
+template, and the generator rolls once when the change is deployed. Neither engine
+restarts a generator otherwise, so an apply that changes nothing leaves both Pods
+running ([#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
+
+Both generators read the shared `examples/trace-generator/generate_traces.py`, so
+both carry the same value. After changing that script, print the new value and
+commit it in the two manifests:
+
+<!-- not-rehearsed: prints values from the checkout and reads no cluster; companion_test.py checks them -->
+```bash
+python3 scripts/demo/companion_values.py checksums
+```
+
+`scripts/demo/companion_test.py` fails while an annotation is stale. The change
+alters the `demo-resources` release of its namespace, so deploy it as
+[a change that alters a release's objects](#when-a-change-alters-a-releases-objects).
+The Deployments keep the `kubectl.kubernetes.io/restartedAt` annotation of the
+restarts that earlier runs made; the
+[live drift report](helmfile-applications.md#live-drift-report) explains it.
 
 ## Merging a change
 

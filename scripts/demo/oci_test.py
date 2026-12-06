@@ -309,7 +309,7 @@ elif command == "curl":
                             script, re.MULTILINE)[1]
         common = ["--set", "provisionDataStore.cassandra=false", "--set", "allInOne.enabled=true",
                   "--set", "storage.type=memory"]
-        configs = ["--set-file", "userconfig=./config.yaml", "--set-file", "uiconfig=./ui-config.json",
+        configs = ["--set-file", "userconfig=./config.yaml", "--set-file", "uiconfig=../shared/ui-config.json",
                    "-f", "./jaeger-values.yaml"]
         hosted = common + ["--set", "allInOne.image.repository=jaegertracing/jaeger",
                            "--set", "allInOne.image.pullPolicy=IfNotPresent",
@@ -419,9 +419,12 @@ elif command == "curl":
                          prometheus["spec"]["scrapeClasses"])
         self.assertFalse([obj["metadata"]["name"] for obj in objects
                           if obj["kind"] == "ServiceMonitor" and "prometheus-token" in yaml.safe_dump(obj)])
-        # The certificate hook keeps its Opaque Secret, so its Role needs no delete rule.
+        # The certificate hook keeps its Opaque Secret, so its Role needs no delete rule. Since chart 94,
+        # get is limited to the hook's own Secret; create cannot be limited by name.
         role, = (obj for obj in hooks if obj["kind"] == "Role")
-        self.assertEqual([{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "create"]}], role["rules"])
+        self.assertEqual([{"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]},
+                          {"apiGroups": [""], "resources": ["secrets"],
+                           "resourceNames": ["prometheus-kube-prometheus-admission"], "verbs": ["get"]}], role["rules"])
         create, = (obj for obj in hooks if obj["kind"] == "Job" and obj["metadata"]["name"].endswith("-admission-create"))
         self.assertFalse([arg for arg in create["spec"]["template"]["spec"]["containers"][0]["args"] if arg.startswith("--secret-type")])
 

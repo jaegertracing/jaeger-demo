@@ -14,10 +14,14 @@ spec:
     metadata:
       labels:
         app: trace-generator
+      annotations:
+        # SHA-256 of the trace-script ConfigMap data, so a changed script rolls this Pod.
+        # Print the current value with: python3 scripts/demo/companion_values.py checksums
+        checksum/trace-script: 6631b469c7094dc78e9a95601750d02db097c014bab4f28fe9c154c09880b1c4
     spec:
       containers:
       - name: trace-generator
-        image: docker.io/library/python:3.15.1@sha256:dc005c4de6908d750269a5ee683da95b4cfb5bf419f69b8e95d98d9e44bb2841
+        image: docker.io/library/python:3.15.2@sha256:011aa1ec1331c5ebb4a68eb52c64fe5c8d086f3cd7c2b3ea059cf73e17a7a054
         command:
           - /bin/sh
           - -c

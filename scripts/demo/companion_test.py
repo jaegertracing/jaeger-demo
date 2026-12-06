@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import yaml
 
 import companion_ownership as ownership
-from companion_values import GENERATORS, ROOT, source_values
+from companion_values import CHECKSUM, GENERATORS, MANIFESTS, ROOT, script_checksum, source_values
 
 
 class CompanionTest(unittest.TestCase):
@@ -68,6 +69,57 @@ class CompanionTest(unittest.TestCase):
                 registry, _, repository = image.partition("/")
                 self.assertTrue(repository and ("." in registry or ":" in registry or registry == "localhost"),
                                 f"{image} names no registry; write it in full, for example docker.io/library/python")
+
+    @staticmethod
+    def generator(objects):
+        generator, = (obj for obj in objects if obj["kind"] == "Deployment" and any(
+            volume.get("configMap", {}).get("name") == "trace-script"
+            for volume in obj["spec"]["template"]["spec"]["volumes"]))
+        return generator
+
+    def test_each_generator_pod_template_commits_its_script_checksum(self):
+        # Nothing restarts a generator, so its pod template must change whenever its script does.
+        companions = source_values()["companions"]
+        self.assertEqual(set(GENERATORS), {ns for ns, values in companions.items()
+                                           if any(obj["metadata"]["name"] == "trace-script" for obj in values["objects"])})
+        for ns in GENERATORS:
+            with self.subTest(namespace=ns):
+                manifest, = (path for path in MANIFESTS[ns] if "load-generator" in path)
+                annotations = self.generator(companions[ns]["objects"])["spec"]["template"]["metadata"].get("annotations", {})
+                self.assertEqual(
+                    script_checksum(ns), annotations.get(CHECKSUM),
+                    f"examples/{manifest} has a stale {CHECKSUM}. Set it to the value that "
+                    "`python3 scripts/demo/companion_values.py checksums` prints for this namespace.")
+                # The rendered release carries the script and the checksum of that same script.
+                result = self.render(ns, companions[ns])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rendered = list(yaml.safe_load_all(result.stdout))
+                script, = (obj for obj in rendered if obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == "trace-script")
+                digest = self.generator(rendered)["spec"]["template"]["metadata"]["annotations"][CHECKSUM]
+                self.assertEqual(digest, script_checksum(ns))
+                self.assertEqual(script["data"], {Path(path).name: (ROOT / "examples" / path).read_text()
+                                                  for path in GENERATORS[ns]})
+
+    def test_the_script_checksum_follows_every_file_of_the_configmap_and_nothing_else(self):
+        # Both generators read the same shared script, so each namespace gets a fresh copy.
+        for ns, paths in GENERATORS.items():
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                shutil.copytree(ROOT / "examples", root / "examples", ignore=shutil.ignore_patterns("helm-charts"))
+                unchanged = script_checksum(ns, root)
+                self.assertEqual(script_checksum(ns), unchanged)
+                self.assertRegex(unchanged, r"^[0-9a-f]{64}$")
+                # The Deployment manifest is not part of the checksum, or committing it would change it.
+                manifest, = (path for path in MANIFESTS[ns] if "load-generator" in path)
+                with (root / "examples" / manifest).open("a") as handle:
+                    handle.write("# trailing comment\n")
+                self.assertEqual(unchanged, script_checksum(ns, root))
+                seen = {unchanged}
+                for path in paths:
+                    with (root / "examples" / path).open("a") as handle:
+                        handle.write("# changed\n")
+                    seen.add(script_checksum(ns, root))
+                self.assertEqual(len(paths) + 1, len(seen), f"A changed file of {ns} left the checksum unchanged")
 
     def test_chart_fails_closed_on_unknown_missing_duplicate_and_foreign_objects(self):
         objects = source_values()["companions"]["opensearch"]["objects"]

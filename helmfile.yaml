@@ -19,7 +19,7 @@ releases:
     namespace: default
     labels: {stack: oci, component: monitoring}
     chart: prometheus-community/kube-prometheus-stack
-    version: "93.11.1"
+    version: "94.2.2"
     timeout: 1200
     values:
       - examples/oci/monitoring-values.yaml
@@ -49,7 +49,7 @@ releases:
       - name: userconfig
         file: examples/oci/config.yaml
       - name: uiconfig
-        file: examples/oci/ui-config.json
+        file: examples/shared/ui-config.json
 
   - name: opensearch
     namespace: opensearch
@@ -93,7 +93,7 @@ releases:
       - name: userconfig
         file: examples/otel-demo/jaeger-config.yaml
       - name: uiconfig
-        file: examples/oci/ui-config.json
+        file: examples/shared/ui-config.json
 
   - name: otel-demo
     namespace: otel-demo

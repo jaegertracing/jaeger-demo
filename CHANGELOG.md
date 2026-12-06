@@ -20,6 +20,18 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-06
+
+### Changed
+
+- The kind fixture pins in CI have one definition. The `adoption`,
+  `deployer-access` and `operations` jobs read the kind version, its SHA-256 and
+  the `kindest/node` image from a workflow-level `env`, and the
+  `Renovate discovery` check runs the pinned `ghcr.io/renovatebot/renovate`
+  image, which Renovate updates itself
+  ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
+  fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
+
 ## 2026-12-05
 
 ### Added
@@ -30,6 +42,17 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   reviews, commits and pushes it; the job holds no secret and cannot write
   ([#234](https://github.com/jaegertracing/jaeger-demo/pull/234),
   fixes [#233](https://github.com/jaegertracing/jaeger-demo/issues/233)).
+
+- A trace reset or volume expansion run that fails, is cancelled or times out
+  posts to `#jaeger-operations`, as a failed deployment does, and the run
+  observer also reports one whose writer job never started, such as a rejected
+  approval; it does not count their main-branch guard job. Every step of both
+  jobs, setup included, now has its own limit inside the job limit so that the
+  post still runs: the reset job allows 70 minutes and the expansion job 85. A
+  reset starts no delete after 15 minutes, so one that runs long still restarts
+  Jaeger before its step stops
+  ([#243](https://github.com/jaegertracing/jaeger-demo/pull/243),
+  fixes [#208](https://github.com/jaegertracing/jaeger-demo/issues/208)).
 
 ### Changed
 

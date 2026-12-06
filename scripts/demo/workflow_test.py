@@ -154,7 +154,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn('      env:\n        PIP_CONSTRAINT: ${{ github.workspace }}/scripts/demo/oci-cli-constraints.txt\n', configure)
                 order = [source.index(step) for step in (
                     '    - name: Checkout demo configuration\n', configure_header,
-                    '    - name: Verify OCI CLI version\n      run: python scripts/demo/verify_oci_cli.py\n',
+                    '    - name: Verify OCI CLI version\n      timeout-minutes: 1\n      run: python scripts/demo/verify_oci_cli.py\n',
                     "    - name: Verify the deployment identity's access\n", script)]
                 self.assertEqual(sorted(order), order)
                 self.assertEqual(1, source.count('verify_oci_cli.py'))
@@ -401,7 +401,9 @@ class WorkflowTests(unittest.TestCase):
                 source = (WORKFLOWS / filename).read_text()
                 steps = [step for job in yaml.safe_load(source)['jobs'].values() for step in job['steps']]
                 names = [step.get('name') for step in steps]
-                install = steps[names.index('Install the hash-verified OCI CLI')]
+                install = dict(steps[names.index('Install the hash-verified OCI CLI')])
+                # A step limit is the only other key a writer may set here.
+                self.assertIsInstance(install.pop('timeout-minutes', 0), int)
                 # The build of a source distribution runs here, so this step holds no secret.
                 self.assertEqual({'name': 'Install the hash-verified OCI CLI', 'env': {'PIP_CONSTRAINT': PIP_CONSTRAINT},
                                   'run': HASHED_INSTALL + '\n'}, install)
@@ -556,7 +558,9 @@ class WorkflowTests(unittest.TestCase):
         job = workflow['jobs']['reset']
         self.assertEqual(('demo-apply', 'require-main', "github.ref == 'refs/heads/main'"),
                          (job['environment'], job['needs'], job['if']))
-        self.assertLessEqual(job['timeout-minutes'], 60)
+        # The limit keeps a hung run from holding the concurrency group. It covers every step's own
+        # limit, including a reset step long enough to restart Jaeger after its delete deadline.
+        self.assertLessEqual(job['timeout-minutes'], 70)
         # The inputs are data: they reach the script through the environment, quoted.
         self.assertEqual(('${{ inputs.operation }}', '${{ inputs.acknowledgment }}'),
                          (job['env']['RESET_OPERATION'], job['env']['RESET_ACKNOWLEDGMENT']))
@@ -566,7 +570,8 @@ class WorkflowTests(unittest.TestCase):
         names = [step['name'] for step in job['steps']]
         self.assertEqual(['Checkout demo configuration', 'Check the request before any cluster access',
                           'Install the hash-verified OCI CLI', 'Configure kubectl with OKE', 'Verify OCI CLI version',
-                          "Verify the deployment identity's access", 'List or reset the Jaeger trace indices'], names)
+                          "Verify the deployment identity's access", 'List or reset the Jaeger trace indices',
+                          'Send detailed Slack notification on failure'], names)
         self.assertEqual(command + ' --validate-only', runs[1])
         self.assertEqual(command, runs[6])
         # The acknowledgment is checked before the API key reaches any step.
@@ -688,6 +693,47 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(job_limit - step_limit, 30)
         self.assertLess(job_limit, 360)
 
+    def test_unsuccessful_maintenance_runs_notify_and_their_long_step_stops_inside_the_job_limit(self):
+        header = '    - name: Send detailed Slack notification on failure\n'
+        deploy = (WORKFLOWS / 'ci-deploy-demo.yml').read_text().split(header)[1]
+        varying = ('        SLACK_TITLE:', '          *', '      timeout-minutes:')
+        shared = [line for line in deploy.splitlines() if not line.startswith(varying)]
+        for filename, job, long_step, title in (
+                ('ci-opensearch-reset.yml', 'reset', 'List or reset the Jaeger trace indices',
+                 'OpenSearch Trace Reset Failed'),
+                ('ci-opensearch-volume-expand.yml', 'expand', 'Expand and verify the OpenSearch volume',
+                 'OpenSearch Volume Expansion Failed')):
+            with self.subTest(workflow=filename):
+                source = (WORKFLOWS / filename).read_text()
+                steps = yaml.safe_load(source)['jobs'][job]['steps']
+                # The writer job ends with the notification, which follows the deploy job's step.
+                self.assertEqual('Send detailed Slack notification on failure', steps[-1]['name'])
+                self.assertEqual(1, source.count(header))
+                notify = source.split(header)[1]
+                self.assertEqual(shared, [line for line in notify.splitlines() if not line.startswith(varying)])
+                self.assertIn(title, steps[-1]['env']['SLACK_TITLE'])
+                message = steps[-1]['env']['SLACK_MESSAGE']
+                for field in ('*Status:* ${{ job.status }}', '*Trigger:* ${{ github.event_name }}',
+                              '*Run ID:* ${{ github.run_id }}'):
+                    self.assertIn(field, message)
+                self.assertNotIn('acknowledgment', message)
+                # Every step has a limit, and the limits together stay under the job limit, so no
+                # stalled step, setup included, can use up the job before the notification runs.
+                job_limit = yaml.safe_load(source)['jobs'][job]['timeout-minutes']
+                limits = {step['name']: step.get('timeout-minutes') for step in steps}
+                self.assertEqual([], [name for name, limit in limits.items() if not isinstance(limit, int)])
+                self.assertEqual(10, limits["Verify the deployment identity's access"])
+                self.assertGreaterEqual(limits['Send detailed Slack notification on failure'], 2)
+                # A few minutes stay free for the runner's own job setup.
+                self.assertGreaterEqual(job_limit - sum(limits.values()), 3)
+        # A reset that reaches its delete deadline still has time to restart Jaeger before the step stops.
+        import opensearch_reset
+        reset_steps = yaml.safe_load((WORKFLOWS / 'ci-opensearch-reset.yml').read_text())['jobs']['reset']['steps']
+        step_limit = {step['name']: step.get('timeout-minutes') for step in reset_steps}[
+            'List or reset the Jaeger trace indices']
+        self.assertGreaterEqual(step_limit * 60,
+                                opensearch_reset.DELETE_START_LIMIT_SECONDS + opensearch_reset.AFTER_LAST_DELETE_SECONDS + 60)
+
     def test_adoption_job_runs_the_release_phases_rehearsal_on_a_cluster_created_after_the_adoption_one(self):
         job = yaml.safe_load((WORKFLOWS / 'ci.yml').read_text())['jobs']['adoption']
         runs = [step['run'] for step in job['steps'] if 'run' in step]
@@ -738,20 +784,32 @@ class WorkflowTests(unittest.TestCase):
 
     def test_kind_and_its_node_image_have_one_pin_across_the_ci_jobs(self):
         source = (WORKFLOWS / 'ci.yml').read_text()
-        jobs = yaml.safe_load(source)['jobs']
+        workflow = yaml.safe_load(source)
+        # One workflow-level definition; every fixture job reads it (#207).
+        env = workflow['env']
+        kind_version = env['KIND_VERSION']
+        kind_sha = env['KIND_SHA256']
+        node_image = env['KIND_NODE_IMAGE']
+        self.assertRegex(kind_version, r'^v\d+\.\d+\.\d+$')
+        self.assertRegex(kind_sha, r'^[0-9a-f]{64}$')
+        self.assertRegex(node_image, r'^kindest/node:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$')
+        jobs = workflow['jobs']
         runs = {name: '\n'.join(step.get('run', '') for step in job['steps']) for name, job in jobs.items()}
-        versions = re.findall(r'kind/releases/download/(v\d+\.\d+\.\d+)/kind-linux-amd64', source)
-        digests = re.findall(r"echo '([0-9a-f]{64})  kind' \| sha256sum --check", source)
-        images = re.findall(r'kindest/node:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}', source)
-        # The adoption, deployer-access and operations jobs each download kind; all change together.
-        self.assertEqual(3, len(versions))
-        self.assertEqual(len(versions), len(digests))
-        self.assertEqual(1, len(set(zip(versions, digests))))
-        self.assertEqual(1, len(set(images)))
+        # The adoption, deployer-access and operations jobs each download kind and create
+        # clusters from the node image; they read the definition, never a literal.
         for name in ('adoption', 'deployer-access', 'operations'):
             with self.subTest(job=name):
-                self.assertIn('kind-linux-amd64', runs[name])
-                self.assertIn(images[0], runs[name])
+                self.assertIn('kind/releases/download/${{ env.KIND_VERSION }}/kind-linux-amd64', runs[name])
+                self.assertIn("echo '${{ env.KIND_SHA256 }}  kind' | sha256sum --check", runs[name])
+                self.assertIn('--image ${{ env.KIND_NODE_IMAGE }}', runs[name])
+        # No literal copy survives in the workflow outside the definition itself.
+        self.assertEqual([], re.findall(r'kind/releases/download/v\d+\.\d+\.\d+/kind-linux-amd64', source))
+        self.assertEqual([], re.findall(r"echo '[0-9a-f]{64}  kind' \| sha256sum --check", source))
+        self.assertEqual([node_image], re.findall(r'kindest/node:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}', source))
+        # The documented rehearsal command and its kind note are second locations of the pins.
+        doc = (ROOT / 'docs/helmfile-companions.md').read_text()
+        self.assertEqual([node_image], re.findall(r'kindest/node:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}', doc))
+        self.assertIn(f'kind {kind_version.removeprefix("v")} and its Kubernetes', doc)
 
     def test_deployer_access_job_uses_a_literal_kubectl_digest_and_the_audited_kind_config(self):
         job = yaml.safe_load((WORKFLOWS / 'ci.yml').read_text())['jobs']['deployer-access']

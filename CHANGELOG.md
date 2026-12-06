@@ -20,6 +20,16 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-06
+
+### Changed
+
+- The OCI demo's trace generator runs on `python:3.15.2` instead of `3.15.1`,
+  pinned to the digest of the tag's rebuild of December 6, so the next
+  deployment replaces its Pod. The OpenTelemetry demo's generator keeps
+  `python:3.15.1-slim`
+  ([#231](https://github.com/jaegertracing/jaeger-demo/pull/231)).
+
 ## 2026-12-05
 
 ### Added

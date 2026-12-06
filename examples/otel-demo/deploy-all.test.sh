@@ -248,7 +248,7 @@ run_with_credentials() {
     wait_for_service_endpoints() { :; }
     wait_for_daemonset() { :; }
     adopt_resource_for_helm_release() { printf "write adopt %s\n" "$*"; }
-    delete_deployment_before_helm_upgrade() { printf "write delete %s\n" "$*"; }
+    require_deployment_in_helm_release() { :; }
     deploy_ingress() { printf "write ingress\n"; }
     cleanup() { printf "write cleanup\n"; }
     bash() { :; }
@@ -446,7 +446,10 @@ run_hotrod_upgrade() {
     deploy_ingress() { :; }
     bash() { :; }
     kubectl() {
-      if [[ "$1 $2 $3" != "get deployment jaeger-hotrod" ]]; then
+      if [[ "$*" == "-n "*" get secret "*" --ignore-not-found -o go-template="* ]]; then
+        # The OpenSearch credential Secrets are present (#216); their reads write nothing.
+        printf "%s\n" username password
+      elif [[ "$1 $2 $3" != "get deployment jaeger-hotrod" ]]; then
         [[ "$1" == get ]] || printf "kubectl %s\n" "$*"
       elif [[ "$*" == *jsonpath=* ]]; then
         [[ "$OWNER" != denied ]] || return 1

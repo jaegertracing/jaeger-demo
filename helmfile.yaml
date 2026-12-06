@@ -19,7 +19,7 @@ releases:
     namespace: default
     labels: {stack: oci, component: monitoring}
     chart: prometheus-community/kube-prometheus-stack
-    version: "93.11.1"
+    version: "94.2.2"
     timeout: 1200
     values:
       - examples/oci/monitoring-values.yaml

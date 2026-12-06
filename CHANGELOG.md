@@ -95,10 +95,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 ### Removed
 
 - The component fingerprint reconciler. Neither engine fingerprints component
-  inputs, selects components by them, or reads, requires or patches the
-  `default/jaeger-demo-deployment-revisions` ConfigMap, and the `fingerprints`
-  field leaves the deploy record. The ConfigMap itself stays in the cluster
-  until its separately approved retirement; do not delete it
+  inputs, selects components by them, or patches the
+  `default/jaeger-demo-deployment-revisions` ConfigMap; the Helmfile engine no
+  longer reads or requires it, and only the scripts engine's reviewed handover
+  still checks that it exists. The `fingerprints` field leaves the deploy
+  record. The ConfigMap itself stays in the cluster until its separately
+  approved retirement; do not delete it
   ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
   fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 

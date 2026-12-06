@@ -118,18 +118,16 @@ With a reviewed SHA, only a manual single-stack Jaeger upgrade with explicit
 commit tags is permitted. Existing deployed release state, Helm storage/namespace
 and required objects are checked before application writes; the Helm commands
 cannot fall back to installation. See the [handover permission checks](cutover.md#check-the-restricted-handover-path).
-OTel ingress apply or certificate-read failures prevent a successful component
-record.
-Without a reviewed SHA, ordinary deployment and schedule selection behavior is
-unchanged. Scheduling still requires its separate scope/access decision.
+An OTel ingress apply or certificate-read failure fails the component.
+Without a reviewed SHA, a manual run deploys the stack and scope it names.
 
 After the run, append its URL, actual inputs, changed releases, resulting Helm
 revisions, image digests, checks and outcomes. A Helmfile run writes these itself
 ([deployment record](#deployment-record)). Mark it successful only after the
 functional checks pass. The retained `default/jaeger-demo-deployment-revisions`
 ConfigMap holds the component fingerprints of the removed reconciler. No engine
-reads or updates it, and it is not a release record or a last-known-good
-image-digest store ([the engine switch](#the-engine-switch)).
+updates it, and only the scripts engine's reviewed handover reads it, to check
+that it exists. It is not a release record or a last-known-good image-digest store ([the engine switch](#the-engine-switch)).
 
 Keep a sanitized release summary with the configuration history. Keep detailed
 operational records privately through migration acceptance and while any recorded
@@ -181,7 +179,7 @@ The scheduled run is the `deploy` job of `ci-deploy-demo.yml` on `main`, in the
 ([the engine switch](#the-engine-switch)). No repository variable selects the
 engine; `DEMO_SCHEDULE_ENABLED` only turns the schedule on and off.
 
-Under either engine the run resolves the Jaeger and HotROD snapshot images from
+The run resolves the Jaeger and HotROD snapshot images from
 upstream `main` when it starts and uses the reviewed configuration on main.
 Renovate proposes chart, image and dependency changes for maintainer review, with
 a seven-day release-age policy and manual merges, and the next daily run applies

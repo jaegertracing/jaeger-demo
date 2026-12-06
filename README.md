@@ -206,8 +206,9 @@ releases, OCI before OTel. `helm diff` decides which `deployed` releases change,
 and a `failed` release is synced even when its diff is empty
 ([daily component updates](docs/releases.md#daily-component-updates)). A manual
 run takes the engine its `engine` input names, Helmfile by default. Neither
-engine reads or writes the `default/jaeger-demo-deployment-revisions` ConfigMap,
-which the removed fingerprint reconciler used to select components; the object
+engine writes the `default/jaeger-demo-deployment-revisions` ConfigMap, which the
+removed fingerprint reconciler used to select components, and only the scripts
+engine's reviewed handover reads it, to check that it exists. The object
 stays in the cluster until its separately approved retirement
 ([migration plan](docs/MIGRATION.md#9-core-removal)).
 The Helmfile engine is also tested locally and in PR CI, including a kind

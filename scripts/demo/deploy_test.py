@@ -81,8 +81,9 @@ class DeploymentTests(unittest.TestCase):
     @patch("deploy.resolve_snapshots")
     @patch("deploy.run")
     def test_no_route_reads_or_writes_the_retained_revision_configmap(self, run, resolve):
-        # The stack scripts and the trace verifier are the only commands of any route. Neither
-        # they nor this module issue a command against the retained ConfigMap.
+        # The stack scripts and the trace verifier are the only commands of any route without a
+        # reviewed SHA. Neither they nor this module issue a command against the retained
+        # ConfigMap. The reviewed handover only checks that it exists (handover_test).
         routes = ({}, {"JAEGER_DEMO_STACK": "all", "JAEGER_OTEL_DEMO_DEPLOY_SCOPE": "all"},
                   {"JAEGER_DEMO_STACK": "otel", "JAEGER_OTEL_DEMO_DEPLOY_SCOPE": "opensearch"},
                   {"JAEGER_DEMO_STACK": "all", "JAEGER_DEMO_DEPLOY_MODE": "clean"})

@@ -52,8 +52,9 @@ release, whose objects the Helmfile engine owns; the error names the namespace
 Until [#204](https://github.com/jaegertracing/jaeger-demo/issues/204) `deploy.py`
 fingerprinted each component's inputs, selected changed components on a schedule
 and recorded each success in the `default/jaeger-demo-deployment-revisions`
-ConfigMap. Neither engine reads or writes that ConfigMap now. It stays in the
-cluster until its separately approved retirement; do not delete it.
+ConfigMap. Neither engine writes that ConfigMap now, and only the reviewed
+handover reads it, to check that it exists. It stays in the cluster until its
+separately approved retirement; do not delete it.
 
 `helmfile_deploy.py` is the Helmfile engine of the same `deploy` job. Every
 scheduled run uses it. A manual run uses it unless it sets `engine=scripts`, and

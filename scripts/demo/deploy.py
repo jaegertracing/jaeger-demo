@@ -10,9 +10,10 @@ de-adoption. Scheduled runs use the Helmfile engine (scripts/demo/helmfile_deplo
 that engine owns a namespace's supplemental objects through a demo-resources companion
 release, this engine refuses to run (docs/releases.md, "The engine switch").
 
-It keeps no state. It neither reads nor writes the retained
+It keeps no state and never writes the retained
 default/jaeger-demo-deployment-revisions ConfigMap, which the removed fingerprint
-reconciler used to select components.
+reconciler used to select components. Only the reviewed handover (handover.py) reads
+it, to check that it exists.
 """
 
 import json

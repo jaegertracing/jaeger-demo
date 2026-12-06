@@ -5,7 +5,7 @@
 image:
   repository: docker.io/opensearchproject/opensearch-dashboards
 
-opensearchHosts: "http://opensearch-cluster-single:9200"
+opensearchHosts: "https://opensearch-cluster-single:9200"
 
 # The Dashboards server signs in to OpenSearch as kibanaserver. The chart reads
 # the user name, the password and the session cookie key from this Secret, which
@@ -29,6 +29,19 @@ extraVolumes:
     secret:
       secretName: opensearch-workspace-bootstrap-curl
       defaultMode: 0440
+  # Only the CA of the OpenSearch certificates, to verify the REST port (#219).
+  - name: opensearch-ca
+    secret:
+      secretName: opensearch-security-certs
+      defaultMode: 0444
+      items:
+        - key: root-ca.pem
+          path: root-ca.pem
+
+extraVolumeMounts:
+  - name: opensearch-ca
+    mountPath: /usr/share/opensearch-dashboards/config/opensearch-ca
+    readOnly: true
 
 # While Dashboards starts, a placeholder server on port 5601 answers every
 # path with 503. The chart's readiness probe only checks the port, so Helm's
@@ -50,7 +63,9 @@ readinessProbe:
 config:
   opensearch_dashboards.yml: |
     server.host: 0.0.0.0
-    opensearch.hosts: ["http://opensearch-cluster-single:9200"]
+    opensearch.hosts: ["https://opensearch-cluster-single:9200"]
+    opensearch.ssl.verificationMode: full
+    opensearch.ssl.certificateAuthorities: [/usr/share/opensearch-dashboards/config/opensearch-ca/root-ca.pem]
     opensearch.requestHeadersAllowlist: [authorization, securitytenant]
     # The public route needs no login: a visitor without a session is signed in
     # as the anonymous user, whose OpenSearch role is read-only

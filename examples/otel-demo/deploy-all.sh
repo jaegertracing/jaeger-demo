@@ -441,7 +441,7 @@ OPENSEARCH_SECRETS=(
   "opensearch opensearch-dashboards-account username password cookie"
   "opensearch opensearch-workspace-bootstrap-curl curlrc"
 )
-JAEGER_SECRETS=("jaeger jaeger-opensearch-credentials password")
+JAEGER_SECRETS=("jaeger jaeger-opensearch-credentials password" "jaeger opensearch-ca ca-cert.pem")
 
 # The template prints the names of the keys that hold a value, and nothing else.
 require_secret() {

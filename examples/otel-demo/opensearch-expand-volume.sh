@@ -12,6 +12,8 @@ CONTAINER="opensearch"
 # The demo-operator credentials, which the chart values mount in that container
 # (docs/releases.md#opensearch-credentials). curl reads the file itself.
 OPERATOR_CREDENTIALS="/usr/share/opensearch/config/operator/curlrc"
+# The REST port serves TLS; curl verifies it against the mounted CA (#219).
+OPERATOR_CA="/usr/share/opensearch/config/certs/root-ca.pem"
 DATA_PATH="/usr/share/opensearch/data"
 STORAGE_CLASS="oci-bv"
 CSI_DRIVER="blockvolume.csi.oraclecloud.com"
@@ -128,8 +130,8 @@ verify_opensearch_health() {
   local response
 
   response=$(kubectl -n "$NAMESPACE" exec "$POD" -c "$CONTAINER" -- \
-    curl --fail --silent --show-error -K "$OPERATOR_CREDENTIALS" \
-      'http://127.0.0.1:9200/_cluster/health?filter_path=status,number_of_nodes,initializing_shards,relocating_shards')
+    curl --fail --silent --show-error --cacert "$OPERATOR_CA" -K "$OPERATOR_CREDENTIALS" \
+      'https://localhost:9200/_cluster/health?filter_path=status,number_of_nodes,initializing_shards,relocating_shards')
   jq -e '
     (.status == "yellow" or .status == "green")
     and .number_of_nodes == 1
@@ -272,8 +274,8 @@ verify_filesystem_headroom() {
   local response
 
   response=$(kubectl -n "$NAMESPACE" exec "$POD" -c "$CONTAINER" -- \
-    curl --fail --silent --show-error -K "$OPERATOR_CREDENTIALS" \
-      'http://127.0.0.1:9200/_nodes/stats/fs?filter_path=nodes.*.fs.total.total_in_bytes,nodes.*.fs.total.available_in_bytes')
+    curl --fail --silent --show-error --cacert "$OPERATOR_CA" -K "$OPERATOR_CREDENTIALS" \
+      'https://localhost:9200/_nodes/stats/fs?filter_path=nodes.*.fs.total.total_in_bytes,nodes.*.fs.total.available_in_bytes')
   jq -e '
     [.nodes[].fs.total
       | select(.total_in_bytes >= 96636764160)

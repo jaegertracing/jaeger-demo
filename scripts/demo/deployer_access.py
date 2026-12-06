@@ -200,7 +200,8 @@ def script_requests(identity):
 # identities run it on every apply. The rule that reaches the release records already allows it.
 NAMED_SECRET_READS = (("opensearch", "opensearch-security-certs"), ("opensearch", "opensearch-internal-users"),
                       ("opensearch", "opensearch-operator-curl"), ("opensearch", "opensearch-dashboards-account"),
-                      ("opensearch", "opensearch-workspace-bootstrap-curl"), ("jaeger", "jaeger-opensearch-credentials"))
+                      ("opensearch", "opensearch-workspace-bootstrap-curl"), ("jaeger", "jaeger-opensearch-credentials"),
+                      ("jaeger", "opensearch-ca"))
 
 
 def named_secret_requests():

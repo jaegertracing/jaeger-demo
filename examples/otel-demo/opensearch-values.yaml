@@ -47,7 +47,8 @@ extraEnvs:
     value: "true"
 
 secretMounts:
-  # The transport layer requires TLS once the plugin is enabled, also on one node.
+  # The transport layer requires TLS once the plugin is enabled, also on one node,
+  # and the REST port uses the same node certificate, which names the Service (#219).
   - name: security-certs
     secretName: opensearch-security-certs
     path: /usr/share/opensearch/config/certs
@@ -190,7 +191,11 @@ config:
     plugins.security.ssl.transport.pemkey_filepath: certs/node-key.pem
     plugins.security.ssl.transport.pemtrustedcas_filepath: certs/root-ca.pem
     plugins.security.ssl.transport.enforce_hostname_verification: false
-    plugins.security.ssl.http.enabled: false
+    # Every client signs in over HTTPS and verifies this certificate against root-ca.pem (#219).
+    plugins.security.ssl.http.enabled: true
+    plugins.security.ssl.http.pemcert_filepath: certs/node.pem
+    plugins.security.ssl.http.pemkey_filepath: certs/node-key.pem
+    plugins.security.ssl.http.pemtrustedcas_filepath: certs/root-ca.pem
     plugins.security.allow_default_init_securityindex: true
     plugins.security.nodes_dn:
       - "CN=opensearch-cluster-single,O=jaeger-demo"

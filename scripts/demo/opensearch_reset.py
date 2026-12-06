@@ -40,10 +40,11 @@ CONTAINER = "opensearch"
 CLUSTER_NAME = "opensearch-cluster"
 JAEGER_NAMESPACE = "jaeger"
 JAEGER_DEPLOYMENT = "jaeger"
-API = "http://localhost:9200/"
+API = "https://localhost:9200/"
 # The demo-operator credentials, mounted in the OpenSearch container by the chart values and read
 # by curl itself, so no password is on a command line (docs/releases.md#opensearch-credentials).
 CREDENTIALS = verify_trace.OPERATOR_CREDENTIALS
+CA = verify_trace.OPERATOR_CA
 # examples/otel-demo/jaeger-config.yaml: index_prefix "jaeger-main" and one index
 # per day for each of these. The archive indices and everything else stay.
 FAMILIES = ("span", "service", "dependencies", "sampling")
@@ -88,7 +89,7 @@ def validate_request(operation, acknowledgment, env):
 def opensearch(method, path):
     """One request to the engine from inside its own Pod. The Pod and container are constants."""
     result = run(["kubectl", "-n", NAMESPACE, "exec", POD, "-c", CONTAINER, "--",
-                  "curl", "-fsS", "--max-time", "60", "-K", CREDENTIALS, "-X", method, API + path])
+                  "curl", "-fsS", "--max-time", "60", "--cacert", CA, "-K", CREDENTIALS, "-X", method, API + path])
     return json.loads(result.stdout)
 
 

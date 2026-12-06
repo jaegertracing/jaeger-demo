@@ -400,7 +400,8 @@ class DriverTest(unittest.TestCase):
                                                   ("opensearch", "opensearch-operator-curl"),
                                                   ("opensearch", "opensearch-dashboards-account"),
                                                   ("opensearch", "opensearch-workspace-bootstrap-curl"),
-                                                  ("jaeger", "jaeger-opensearch-credentials"))], reads)
+                                                  ("jaeger", "jaeger-opensearch-credentials"),
+                                                  ("jaeger", "opensearch-ca"))], reads)
         self.assertNotIn("json", hd.KEY_NAMES)
         # The template tests each value for emptiness and prints key names only.
         self.assertEqual('go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}', hd.KEY_NAMES)

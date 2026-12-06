@@ -258,7 +258,7 @@ testEngineReadsUseTheMountedCredentialsFile() {
       jq() { :; }
       "$2"
     ' _ "$SCRIPT" "$check" '{}' 2>&1 >/dev/null)
-    assertContains "$check" "$output" "exec opensearch-cluster-single-0 -c opensearch -- curl --fail --silent --show-error -K /usr/share/opensearch/config/operator/curlrc http://127.0.0.1:9200/"
+    assertContains "$check" "$output" "exec opensearch-cluster-single-0 -c opensearch -- curl --fail --silent --show-error --cacert /usr/share/opensearch/config/certs/root-ca.pem -K /usr/share/opensearch/config/operator/curlrc https://localhost:9200/"
     assertNotContains "$check" "$output" " -u "
     assertNotContains "$check" "$output" "--user"
   done

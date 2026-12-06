@@ -67,11 +67,12 @@ class Cluster:
             return self.answer(args)
         # Every request reads the operator's credentials file inside the container; none carries a password.
         prefix = ["kubectl", "-n", "opensearch", "exec", "opensearch-cluster-single-0", "-c", "opensearch", "--",
-                  "curl", "-fsS", "--max-time", "60", "-K", "/usr/share/opensearch/config/operator/curlrc", "-X"]
+                  "curl", "-fsS", "--max-time", "60", "--cacert", "/usr/share/opensearch/config/certs/root-ca.pem",
+                  "-K", "/usr/share/opensearch/config/operator/curlrc", "-X"]
         assert args[:len(prefix)] == prefix and len(args) == len(prefix) + 2, args
         method, url = args[-2:]
-        assert url.startswith("http://localhost:9200/"), url
-        path = url[len("http://localhost:9200/"):]
+        assert url.startswith("https://localhost:9200/"), url
+        path = url[len("https://localhost:9200/"):]
         if method == "DELETE":
             # A pattern or a list would delete more than one index, as the engine would.
             matched = [name for name in self.indices
@@ -96,7 +97,7 @@ class Cluster:
         raise AssertionError("unexpected request " + path)
 
     def deletes(self):
-        return [call[-1][len("http://localhost:9200/"):] for call in self.calls if "DELETE" in call]
+        return [call[-1][len("https://localhost:9200/"):] for call in self.calls if "DELETE" in call]
 
     def changes(self):
         return [call for call in self.calls if "DELETE" in call or "rollout" in call]

@@ -542,7 +542,7 @@ REQUIRED_SECRETS = {
                               ("opensearch-operator-curl", ("curlrc",))),
     "opensearch/opensearch-dashboards": (("opensearch-dashboards-account", ("username", "password", "cookie")),
                                          ("opensearch-workspace-bootstrap-curl", ("curlrc",))),
-    "jaeger/jaeger": (("jaeger-opensearch-credentials", ("password",)),),
+    "jaeger/jaeger": (("jaeger-opensearch-credentials", ("password",)), ("opensearch-ca", ("ca-cert.pem",))),
 }
 KEY_NAMES = 'go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}'
 

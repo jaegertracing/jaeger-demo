@@ -331,7 +331,7 @@ class ApplyTests(unittest.TestCase):
             self.assertNotIn(admin, " ".join(args))
             self.assertIn(f'user = "security-admin:{admin}"', body)
             self.assertIn('request = "PUT"', body)
-            self.assertRegex(body, r'url = "http://localhost:9200/_plugins/_security/api/(roles|rolesmapping)/[a-z_]+"')
+            self.assertRegex(body, r'url = "https://localhost:9200/_plugins/_security/api/(roles|rolesmapping)/[a-z_]+"')
         role = next(body for _args, body in execs if "/roles/demo_public_read" in body)
         data = re.search(r'^data = "(.*)"$', role, re.M).group(1).replace('\\"', '"').replace("\\\\", "\\")
         self.assertEqual(policy["roles"]["demo_public_read"], json.loads(data))
@@ -348,7 +348,7 @@ class ApplyTests(unittest.TestCase):
         config = security.curl_config("user", "pass", "PUT", "path", {"key": 'a "quoted" \\ value'})
         self.assertIn('data = "{\\"key\\": \\"a \\\\\\"quoted\\\\\\" \\\\\\\\ value\\"}"', config)
         self.assertIn('user = "user:pass"\n', config)
-        self.assertIn('url = "http://localhost:9200/path"\n', config)
+        self.assertIn('url = "https://localhost:9200/path"\n', config)
         self.assertNotIn("data =", security.curl_config("user", "pass", "DELETE", "path", None))
 
 
@@ -369,7 +369,7 @@ class RotateTests(unittest.TestCase):
                 self.assertEqual(security.RESTART[account.user], rotate())
                 # The running cluster first, as security-admin with the password it had before.
                 (request,) = cluster.requests
-                self.assertIn(f'url = "http://localhost:9200/_plugins/_security/api/internalusers/{account.user}"', request)
+                self.assertIn(f'url = "https://localhost:9200/_plugins/_security/api/internalusers/{account.user}"', request)
                 self.assertIn(f'user = "security-admin:{before["security-admin"]}"', request)
                 self.assertIn("$2y$12$" + "h" * 53, request)
                 self.assertNotIn("n" * 43, request)
@@ -526,14 +526,40 @@ class CommandTests(unittest.TestCase):
 
     def test_status_exits_non_zero_until_every_secret_is_present(self):
         cluster = Cluster()
-        with patch.object(security, "kubectl", cluster), contextlib.redirect_stdout(io.StringIO()) as out:
+        names = patch.object(security, "certificate_names",
+                             side_effect=lambda run, context: list(security.NODE_NAMES)
+                             if (security.NAMESPACE, security.CERTIFICATES[0]) in cluster.secrets else None)
+        with patch.object(security, "kubectl", cluster), names, contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(1, security.main(["status", "--context", "fixture"]))
             self.assertIn("absent: Secret opensearch/opensearch-internal-users", out.getvalue())
+            self.assertIn("absent: Secret jaeger/opensearch-ca", out.getvalue())
             bootstrap(cluster)
             self.assertEqual(0, security.main(["status", "--context", "fixture"]))
         for _context, args, body in cluster.calls:
             if args[:1] != ["create"] and "jsonpath={.data." not in args[-1]:
                 self.assertIsNone(body)
+
+    def test_status_fails_until_the_node_certificate_names_the_service(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        old = ["DNS:opensearch-cluster-single"]
+        with patch.object(security, "kubectl", cluster), \
+                patch.object(security, "certificate_names", return_value=old), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, security.main(["status", "--context", "fixture"]))
+        missing = out.getvalue().split("; missing ", 1)[1]
+        self.assertIn("DNS:" + security.SERVICE, missing)
+        self.assertIn("run reissue", out.getvalue())
+
+    def test_certificate_names_reads_only_the_public_certificate(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        parsed = []
+        text = "X509v3 Subject Alternative Name: \n    DNS:a, DNS:b, IP Address:127.0.0.1\n"
+        names = security.certificate_names(cluster, "fixture", parse=lambda pem: parsed.append(pem) or text)
+        self.assertEqual(["DNS:a", "DNS:b", "IP Address:127.0.0.1"], names)
+        self.assertEqual([FAKE_CERTIFICATES["node.pem"]], parsed)
+        self.assertIsNone(security.certificate_names(Cluster(), "fixture", parse=lambda pem: text))
 
     def test_requirements_names_what_is_missing_and_touches_no_cluster(self):
         self.assertEqual(["openssl", "helm"], security.requirements(which=lambda tool: None))
@@ -572,14 +598,27 @@ class ConsumerTests(unittest.TestCase):
 
     def test_the_jaeger_values_reference_the_bootstrapped_secret(self):
         jaeger = security.ACCOUNTS[0]
-        storage = yaml.safe_load((ROOT / "examples/otel-demo/jaeger-values.yaml").read_text())["storage"]["elasticsearch"]
-        self.assertEqual({"anonymous": False, "user": jaeger.user, "usePassword": True,
-                          "existingSecret": jaeger.secret, "existingSecretKey": "password"}, storage)
+        values = yaml.safe_load((ROOT / "examples/otel-demo/jaeger-values.yaml").read_text())
+        storage = values["storage"]["elasticsearch"]
+        namespace, secret, (key,) = security.CA_SECRET
+        ca_path = "/es-tls/" + key
+        # The index cleaner signs in over HTTPS and verifies the certificate against the bootstrapped CA.
+        self.assertEqual({"scheme": "https", "anonymous": False, "user": jaeger.user, "usePassword": True,
+                          "existingSecret": jaeger.secret, "existingSecretKey": "password",
+                          "tls": {"enabled": True, "secretName": secret, "mountPath": ca_path, "subPath": key,
+                                  "ca": ca_path}}, storage)
+        self.assertEqual(("jaeger", "jaeger"), (namespace, jaeger.namespace))
+        # Jaeger itself mounts the same CA where its configuration reads it.
+        self.assertEqual([{"name": secret, "secretName": secret, "mountPath": ca_path, "subPath": key, "readOnly": True}],
+                         values["allInOne"]["extraSecretMounts"])
         text = (ROOT / "examples/otel-demo/jaeger-config.yaml").read_text()
         backends = yaml.safe_load(text)["extensions"]["jaeger_storage"]["backends"]
         for name in ("some_storage", "another_storage"):
             self.assertEqual({"basic": {"username": "jaeger", "password": "${env:ES_PASSWORD}"}},
                              backends[name]["opensearch"]["auth"], name)
+            self.assertEqual({"ca_file": ca_path}, backends[name]["opensearch"]["tls"], name)
+            self.assertEqual([f"https://{security.SERVICE}:9200"], backends[name]["opensearch"]["server_urls"], name)
+        self.assertIn("DNS:" + security.SERVICE, security.NODE_NAMES)
         self.assertEqual(["${env:ES_PASSWORD}"], sorted(set(re.findall(r"password: *(\S+)", text))))
 
     def test_the_opensearch_values_mount_the_bootstrapped_secrets(self):
@@ -591,16 +630,34 @@ class ConsumerTests(unittest.TestCase):
         settings = yaml.safe_load(OPENSEARCH["config"]["opensearch.yml"])
         for setting, key in (("pemcert_filepath", "node.pem"), ("pemkey_filepath", "node-key.pem"),
                              ("pemtrustedcas_filepath", "root-ca.pem")):
-            self.assertEqual("certs/" + key, settings["plugins.security.ssl.transport." + setting])
+            for layer in ("transport", "http"):
+                self.assertEqual("certs/" + key, settings[f"plugins.security.ssl.{layer}.{setting}"])
             self.assertIn(key, security.CERTIFICATES[1])
+        # The REST port serves TLS, and the scripts in the Pod verify it with the mounted CA (#219).
+        self.assertIs(True, settings["plugins.security.ssl.http.enabled"])
+        self.assertEqual(mounts["opensearch-security-certs"] + "/root-ca.pem", security.CA_IN_POD)
+        self.assertEqual(security.CA_IN_POD, opensearch_reset.CA)
+        self.assertTrue(security.API.startswith("https://localhost:") and opensearch_reset.API == security.API)
         # The administrator's credentials are in no Pod.
         rendered = json.dumps([OPENSEARCH, DASHBOARDS])
         self.assertNotIn("opensearch-security-admin", rendered)
 
     def test_the_dashboards_values_use_the_bootstrapped_secrets(self):
         self.assertEqual({"secret": "opensearch-dashboards-account"}, DASHBOARDS["opensearchAccount"])
-        self.assertEqual(["opensearch-workspace-bootstrap-curl"], [v["secret"]["secretName"] for v in DASHBOARDS["extraVolumes"]])
+        self.assertEqual(["opensearch-workspace-bootstrap-curl", "opensearch-security-certs"],
+                         [v["secret"]["secretName"] for v in DASHBOARDS["extraVolumes"]])
         self.assertIn("curl -fs -K /etc/workspace-bootstrap/curlrc", DASHBOARDS["extraContainers"])
+        # Only the CA of the certificates Secret reaches the Dashboards Pod, never the node key.
+        ca_volume = DASHBOARDS["extraVolumes"][1]
+        self.assertEqual([{"key": "root-ca.pem", "path": "root-ca.pem"}], ca_volume["secret"]["items"])
+        mount, = [m for m in DASHBOARDS["extraVolumeMounts"] if m["name"] == ca_volume["name"]]
+        settings = yaml.safe_load(DASHBOARDS["config"]["opensearch_dashboards.yml"])
+        self.assertEqual([mount["mountPath"] + "/root-ca.pem"], settings["opensearch.ssl.certificateAuthorities"])
+        self.assertEqual("full", settings["opensearch.ssl.verificationMode"])
+        host = f"https://{security.STATEFULSET}:9200"
+        self.assertEqual([host], settings["opensearch.hosts"])
+        self.assertEqual(host, DASHBOARDS["opensearchHosts"])
+        self.assertIn("DNS:" + security.STATEFULSET, security.NODE_NAMES)
 
     def test_every_policy_user_has_an_account_and_every_account_a_mapping(self):
         mapped = {user for mapping in security.policy()["rolesmapping"].values() for user in mapping.get("users", [])}

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-UI_CONFIG_FILE="$SCRIPT_DIR/../oci/ui-config.json"
+UI_CONFIG_FILE="$SCRIPT_DIR/../shared/ui-config.json"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-600}"
 OPENSEARCH_DASHBOARDS_HELM_TIMEOUT="${OPENSEARCH_DASHBOARDS_HELM_TIMEOUT:-60m}"
 

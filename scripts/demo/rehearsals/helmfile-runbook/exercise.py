@@ -76,6 +76,10 @@ def rehearsal(name):
 fixture = rehearsal("helmfile-deploy")
 
 
+# The namespaces that hold a trace generator Deployment.
+GENERATOR_NAMESPACES = tuple(companion_values.GENERATORS)
+
+
 def unsettled_generators(deployments):
     """The namespaces whose trace generator Deployment has a terminating Pod or an unobserved change."""
     unsettled = []
@@ -89,7 +93,7 @@ def unsettled_generators(deployments):
 def settle_generators(read, timeout=120, clock=time.monotonic, sleep=time.sleep):
     """Wait until no trace generator Deployment is unsettled; `read(ns, seconds)` returns one.
 
-    The generator runs `sh -c` as PID 1, which ignores SIGTERM, so a restarted generator's old
+    The generator runs `sh -c` as PID 1, which ignores SIGTERM, so a rolled generator's old
     Pod stays for its 30-second grace period after `rollout status` returns. Its removal then
     updates the Deployment's `status.terminatingReplicas` (on by default since Kubernetes 1.35)
     and so its resourceVersion, which a reviewed ownership plan tests. Each read is bounded by
@@ -98,7 +102,7 @@ def settle_generators(read, timeout=120, clock=time.monotonic, sleep=time.sleep)
     deadline = clock() + timeout
     while True:
         deployments = {}
-        for ns in helmfile_deploy.GENERATOR.values():
+        for ns in GENERATOR_NAMESPACES:
             left = deadline - clock()
             try:
                 if left <= 0:
@@ -287,8 +291,9 @@ def exercise(cfg, context):
     subprocess.run(seed + ["-l", "namespace=default,name=prometheus", "sync"], cwd=root, env=admin_env, check=True,
                    stdout=subprocess.DEVNULL)
 
-    # The supplemental objects as the scripts apply them: kubectl-managed, with no Helm ownership,
-    # and the trace generators restarted afterwards.
+    # The supplemental objects as the scripts applied them before adoption: kubectl-managed, with
+    # no Helm ownership. Until #203 the scripts restarted the trace generators afterwards, so the
+    # live Deployments carry the kubectl restart annotation.
     sources = companion_values.source_values()["companions"]
     for ns in release_phases.NAMESPACES:
         for obj in sources[ns]["objects"]:
@@ -305,7 +310,7 @@ def exercise(cfg, context):
                 live_obj = admin_json("-n", ns, "get", helmfile_deploy.KINDS[obj["kind"]], obj["metadata"]["name"])
                 meta = live_obj["metadata"]
                 annotations = dict(meta.get("annotations") or {})
-                # The Deployment controller counts rollouts here; digest-mode applies restart the generators.
+                # The Deployment controller counts rollouts here.
                 annotations.pop("deployment.kubernetes.io/revision", None)
                 found[ns, obj["kind"], meta["name"]] = (meta["uid"], meta.get("labels") or {}, annotations)
         return found

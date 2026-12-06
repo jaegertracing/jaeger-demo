@@ -55,6 +55,17 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#212](https://github.com/jaegertracing/jaeger-demo/pull/212),
   fixes [#202](https://github.com/jaegertracing/jaeger-demo/issues/202)).
 
+- The trace generators are no longer restarted on every deployment. Each
+  generator Deployment commits the SHA-256 of its `trace-script` ConfigMap data
+  as a `checksum/trace-script` pod template annotation, so a generator rolls only
+  when its script changes; both deploy scripts and the Helmfile driver drop
+  their `kubectl rollout restart`, and `generatorRestarts` leaves the deploy
+  record. A change to the shared generator script now needs the annotation
+  updated in both manifests, which a test enforces. The first apply after this
+  change rolls each generator once
+  ([#214](https://github.com/jaegertracing/jaeger-demo/pull/214),
+  fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
+
 - A manual scripts-engine upgrade of OTel Jaeger no longer deletes the
   `jaeger/jaeger-hotrod` Deployment before `helm upgrade`. It checks that the
   Deployment belongs to Helm release `jaeger/jaeger`, as scheduled runs already

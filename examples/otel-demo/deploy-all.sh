@@ -743,8 +743,9 @@ main() {
 
     log "Deploying HotROD trace generator"
     kubectl -n jaeger create configmap trace-script --from-file="$SCRIPT_DIR/../trace-generator/generate_traces.py" --dry-run=client -o yaml | kubectl apply -f -
+    # The generator rolls only when its pod template changed, which a changed script does
+    # through the checksum/trace-script annotation in load-generator.yaml.
     kubectl apply -n jaeger -f "$SCRIPT_DIR/load-generator.yaml"
-    kubectl rollout restart deployment/trace-generator -n jaeger
     wait_for_deployment jaeger trace-generator "${ROLLOUT_TIMEOUT}s"
   else
     log "Skipping Jaeger, HotROD, and trace generator refresh in '$MODE' mode with deploy scope '$DEPLOY_SCOPE'"

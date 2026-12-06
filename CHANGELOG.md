@@ -20,6 +20,18 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-06
+
+### Changed
+
+- The kind fixture pins in CI have one definition. The `adoption`,
+  `deployer-access` and `operations` jobs read the kind version, its SHA-256 and
+  the `kindest/node` image from a workflow-level `env`, and the
+  `Renovate discovery` check runs the pinned `ghcr.io/renovatebot/renovate`
+  image, which Renovate updates itself
+  ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
+  fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
+
 ## 2026-12-05
 
 ### Added

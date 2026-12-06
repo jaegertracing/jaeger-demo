@@ -66,6 +66,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#214](https://github.com/jaegertracing/jaeger-demo/pull/214),
   fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
 
+- A manual scripts-engine upgrade of OTel Jaeger no longer deletes the
+  `jaeger/jaeger-hotrod` Deployment before `helm upgrade`. It checks that the
+  Deployment belongs to Helm release `jaeger/jaeger`, as scheduled runs already
+  did, and upgrades HotROD in place; a Deployment the release does not own stops
+  the run before Helm and before the HotROD ServiceAccount and Service are
+  adopted
+  ([#210](https://github.com/jaegertracing/jaeger-demo/pull/210),
+  fixes [#201](https://github.com/jaegertracing/jaeger-demo/issues/201)).
+
 ## 2026-12-05
 
 ### Added

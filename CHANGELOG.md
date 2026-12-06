@@ -32,6 +32,17 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
   fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
 
+- The trace generators are no longer restarted on every deployment. Each
+  generator Deployment commits the SHA-256 of its `trace-script` ConfigMap data
+  as a `checksum/trace-script` pod template annotation, so a generator rolls only
+  when its script changes; both deploy scripts and the Helmfile driver drop
+  their `kubectl rollout restart`, and `generatorRestarts` leaves the deploy
+  record. A change to the shared generator script now needs the annotation
+  updated in both manifests, which a test enforces. The first apply after this
+  change rolls each generator once
+  ([#214](https://github.com/jaegertracing/jaeger-demo/pull/214),
+  fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
+
 ## 2026-12-05
 
 ### Added
@@ -212,17 +223,6 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1)).
 
 ### Changed
-
-- The trace generators are no longer restarted on every deployment. Each
-  generator Deployment commits the SHA-256 of its `trace-script` ConfigMap data
-  as a `checksum/trace-script` pod template annotation, so a generator rolls only
-  when its script changes; both deploy scripts and the Helmfile driver drop
-  their `kubectl rollout restart`, and `generatorRestarts` leaves the deploy
-  record. A script or `requirements.txt` change now needs the annotation
-  updated, which a test enforces. The first apply after this change rolls each
-  generator once
-  ([#214](https://github.com/jaegertracing/jaeger-demo/pull/214),
-  fixes [#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
 
 - `docs/MIGRATION.md` records the apply that deployed the companion conflict fix
   and moved `default/demo-resources` from `failed` to `deployed`, with the

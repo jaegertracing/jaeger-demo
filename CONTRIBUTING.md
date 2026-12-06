@@ -104,11 +104,12 @@ deployment.
 
 - **Trace generator script.** Each generator Deployment commits the SHA-256 of its
   `trace-script` ConfigMap data as the `checksum/trace-script` annotation of its pod
-  template, which is what rolls the generator when the script changes. After a
-  change to a generator script or its `requirements.txt`, including a Renovate
-  update of `requests`, run `python3 scripts/demo/companion_values.py checksums`
-  and commit the printed values in `examples/oci/load-generator/load-generator.yaml`
-  and `examples/otel-demo/load-generator.yaml`. `scripts/demo/companion_test.py`
+  template, which is what rolls the generator when the script changes. Both
+  generators read the shared `examples/trace-generator/generate_traces.py`, so
+  they carry the same value. After a change to that script, run
+  `python3 scripts/demo/companion_values.py checksums` and commit the printed
+  value in `examples/oci/load-generator/load-generator.yaml` and
+  `examples/otel-demo/load-generator.yaml`. `scripts/demo/companion_test.py`
   fails while either is stale
   ([trace generator script](docs/releases.md#trace-generator-script)).
 - **Chart versions.** After a chart pin changes in either `deploy-all.sh`, run

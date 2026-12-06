@@ -1576,8 +1576,9 @@ template, and the generator rolls once when the change is deployed. Neither engi
 restarts a generator otherwise, so an apply that changes nothing leaves both Pods
 running ([#203](https://github.com/jaegertracing/jaeger-demo/issues/203)).
 
-After changing a generator script or its `requirements.txt`, print the new values
-and commit them in the two manifests:
+Both generators read the shared `examples/trace-generator/generate_traces.py`, so
+both carry the same value. After changing that script, print the new value and
+commit it in the two manifests:
 
 <!-- not-rehearsed: prints values from the checkout and reads no cluster; companion_test.py checks them -->
 ```bash

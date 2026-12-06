@@ -18,7 +18,7 @@ spec:
       annotations:
         # SHA-256 of the trace-script ConfigMap data, so a changed script rolls this Pod.
         # Print the current value with: python3 scripts/demo/companion_values.py checksums
-        checksum/trace-script: c08de7bc55d3e634d5ec30fca2d4c80980d8a3317965b0d6bc0cdbc261d31cfe
+        checksum/trace-script: 6631b469c7094dc78e9a95601750d02db097c014bab4f28fe9c154c09880b1c4
     spec:
       restartPolicy: Always
       volumes:

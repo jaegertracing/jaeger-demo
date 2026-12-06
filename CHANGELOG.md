@@ -24,6 +24,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The kind fixture pins in CI have one definition. The `adoption`,
+  `deployer-access` and `operations` jobs read the kind version, its SHA-256 and
+  the `kindest/node` image from a workflow-level `env`, and the
+  `Renovate discovery` check runs the pinned `ghcr.io/renovatebot/renovate`
+  image, which Renovate updates itself
+  ([#242](https://github.com/jaegertracing/jaeger-demo/pull/242),
+  fixes [#207](https://github.com/jaegertracing/jaeger-demo/issues/207)).
+
 - The Jaeger UI configuration that both hosted demos deploy moved from
   `examples/oci/ui-config.json` to `examples/shared/ui-config.json`. Its content
   and the rendered `ui-config` ConfigMaps are unchanged; both deploy scripts,

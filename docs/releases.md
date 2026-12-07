@@ -871,8 +871,8 @@ python3 scripts/demo/opensearch_security.py reissue --context <kubeconfig-contex
 ```
 
 It replaces `opensearch/opensearch-security-certs` and `jaeger/opensearch-ca`
-and prints no key. It holds the same lock as `rotate`, so only one of them runs
-at a time. If the CA copy cannot be written it puts the previous certificates
+and prints no key. It holds the same lock as `rotate` and `bootstrap`, so only one
+of them runs at a time. If the CA copy cannot be written it puts the previous certificates
 back; if that fails too it says so, and the pair must be reissued again before
 anything restarts. `status` fails while the copy holds another CA than the
 certificates.
@@ -892,8 +892,14 @@ restarts. With the REST port on TLS:
    `kubectl -n opensearch rollout restart deployment/opensearch-dashboards`).
    Until all three have restarted, a client fails to verify whichever side has
    not.
-3. Run `status`, and resume the schedule. The index cleaner reads the new copy
-   at its next run.
+3. Wait for each restart with `kubectl rollout status` on the same three
+   workloads; `rollout restart` returns once it has patched the workload. Run
+   `status`, which checks only the Secrets, then `scripts/demo/verify_trace.py`
+   with the OpenSearch and Dashboards chart pins of
+   `examples/otel-demo/deploy-all.sh` (`OPENSEARCH_CHART_VERSION`,
+   `OPENSEARCH_DASHBOARDS_CHART_VERSION`): it checks the engine version over TLS,
+   the Dashboards status and a fresh trace. Resume the schedule only once it
+   passes. The index cleaner reads the new copy at its next run.
 
 `bootstrap` does not create a new CA beside an existing copy: with
 `opensearch-security-certs` lost and `jaeger/opensearch-ca` kept, it refuses,

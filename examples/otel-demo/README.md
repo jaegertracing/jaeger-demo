@@ -319,6 +319,14 @@ own cluster:
   python3 ../../scripts/demo/opensearch_security.py bootstrap --context "$(kubectl config current-context)"
   ```
 
+  An installation bootstrapped before TLS on the REST port
+  ([#219](https://github.com/jaegertracing/jaeger-demo/issues/219)) has a node
+  certificate that names no address, so after `bootstrap` run
+  `opensearch_security.py status`. While it reports missing names, run
+  `opensearch_security.py reissue` before the upgrade, which then restarts
+  OpenSearch, Dashboards and Jaeger onto the new certificates
+  ([Turning on TLS for the REST port](../../docs/releases.md#turning-on-tls-for-the-rest-port)).
+
 - **Clean install.** `./deploy-all.sh clean` deletes both namespaces and the
   Secrets with them, then creates the namespaces and the Secrets again before it
   installs anything. It needs no separate step.

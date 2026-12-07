@@ -470,7 +470,7 @@ class RotateTests(unittest.TestCase):
         def hash_while_another_starts(values):
             # While jaeger's rotation hashes, an administrator starts demo-operator's.
             with self.assertRaisesRegex(security.Refused, "ConfigMap opensearch/opensearch-security-rotation exists: "
-                                                          "another rotation or reissue is running") as raised:
+                                                          "another bootstrap, rotation or reissue is running") as raised:
                 security.rotate("fixture", "demo-operator", run=cluster, hasher=lambda v: ["$2y$12$" + "o" * 53])
             second.append(str(raised.exception))
             return ["$2y$12$" + "j" * 53]
@@ -526,6 +526,25 @@ class ReissueTests(unittest.TestCase):
     def reissue(self, cluster):
         return security.reissue("fixture", run=cluster, make_certificates=lambda: NEW_CERTIFICATES)
 
+    def test_a_bootstrap_waits_for_no_reissue_and_copies_no_ca_while_one_holds_the_lock(self):
+        # Bootstrap copies the CA into an absent jaeger/opensearch-ca; a reissue between that read and
+        # the copy would leave the copy with the replaced CA. The shared lock rules that out.
+        cluster = self.issued()
+        del cluster.secrets[CA_COPY]
+        cluster.locks.add(security.LOCK)
+        with self.assertRaisesRegex(security.Refused, "another bootstrap, rotation or reissue is running"):
+            bootstrap(cluster)
+        self.assertNotIn(CA_COPY, cluster.secrets)
+        cluster.locks.clear()
+        cluster.calls.clear()
+        self.assertEqual("created", bootstrap(cluster)[CA_COPY])
+        steps = ["lock" if "configmap" in args and "create" in args else "unlock" if "configmap" in args
+                 else "read" if "get" in args else "write" if args[:1] == ["create"] else None
+                 for _c, args, _b in cluster.calls]
+        steps = [step for step in steps if step]
+        self.assertEqual(("lock", "unlock"), (steps[0], steps[-1]))
+        self.assertEqual(set(), cluster.locks)
+
     def test_the_pair_and_the_clients_copy_are_replaced_together_under_the_lock(self):
         cluster = self.issued()
         self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "replaced"}, self.reissue(cluster))
@@ -548,8 +567,8 @@ class ReissueTests(unittest.TestCase):
         cluster = self.issued()
         cluster.locks.add(security.LOCK)
         before = dict(cluster.secrets)
-        with self.assertRaisesRegex(security.Refused, "another rotation or reissue is running, or one was interrupted. "
-                                                      "Nothing was changed"):
+        with self.assertRaisesRegex(security.Refused, "another bootstrap, rotation or reissue is running, or one "
+                                                      "was interrupted. Nothing was changed"):
             self.reissue(cluster)
         self.assertEqual(before, cluster.secrets)
         self.assertEqual({security.LOCK}, cluster.locks)

@@ -58,10 +58,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   the operator scripts against the bootstrapped `root-ca.pem`. The node
   certificate names the Service and `localhost`; `opensearch_security.py`
   creates the CA copy in `bootstrap`, reports the certificate's names in
-  `status` and replaces the pair with `reissue`, which holds the rotation lock
-  and puts the old pair back if the copy cannot be written. `status` fails while
-  the copy holds another CA, and `bootstrap` refuses to create a CA beside an
-  existing copy. Both engines refuse an upgrade while the CA copy is absent, the
+  `status` and replaces the pair with `reissue`. `bootstrap`, `rotate` and
+  `reissue` hold one lock, and `reissue` puts the old pair back if the copy
+  cannot be written. `status` fails while the copy holds another CA, and
+  `bootstrap` refuses to create a CA beside an existing copy. Both engines refuse an upgrade while the CA copy is absent, the
   Jaeger configuration gate accepts exactly its mount, and the scripts engine
   checks OpenSearch for a fresh trace after the OTel Jaeger upgrade when a run
   selects both. The next deployment restarts OpenSearch, Dashboards and Jaeger, and

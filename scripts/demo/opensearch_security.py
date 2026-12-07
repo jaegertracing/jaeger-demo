@@ -245,7 +245,16 @@ def certificates(run=subprocess.run):
 
 
 def bootstrap(context, run=kubectl, new_password=lambda: secrets.token_urlsafe(32), hasher=None, make_certificates=certificates):
-    """Create each absent Secret. Returns {(namespace, name): "created" | "kept"}; refuses a state it cannot complete."""
+    """Create each absent Secret. Returns {(namespace, name): "created" | "kept"}; refuses a state it cannot complete.
+
+    It holds the lock of rotate and reissue, so a concurrent reissue cannot replace the CA between
+    the read of the certificates and the creation of the clients' copy.
+    """
+    with security_lock(context, run):
+        return bootstrap_locked(context, run, new_password, hasher, make_certificates)
+
+
+def bootstrap_locked(context, run, new_password, hasher, make_certificates):
     found = states(run, context)
     incomplete = sorted(key for key, state in found.items() if state == "incomplete")
     if incomplete:
@@ -410,9 +419,10 @@ def request(context, run, user, password, method, path, body):
                curl_config(user, password, method, path, body)).strip()
 
 
-# One rotation or reissue at a time. A rotation reads the internal users file, changes one entry and
+# One bootstrap, rotation or reissue at a time. A rotation reads the internal users file, changes one entry and
 # writes the whole file back, so two at once would drop one of the new hashes; two reissues at once
-# could leave the certificates and the clients' CA copy from different runs. kubectl create fails if
+# could leave the certificates and the clients' CA copy from different runs, as could a bootstrap
+# that copies the CA while a reissue replaces it. kubectl create fails if
 # the ConfigMap exists, which makes it a lock that every administrator's run sees.
 LOCK = "opensearch-security-rotation"
 
@@ -422,8 +432,8 @@ def security_lock(context, run):
     try:
         run(context, ["-n", NAMESPACE, "create", "configmap", LOCK])
     except Refused:
-        raise Refused(f"ConfigMap {NAMESPACE}/{LOCK} exists: another rotation or reissue is running, or one was "
-                      "interrupted. Nothing was changed. When none is running, delete it and run this again") from None
+        raise Refused(f"ConfigMap {NAMESPACE}/{LOCK} exists: another bootstrap, rotation or reissue is running, or one "
+                      "was interrupted. Nothing was changed. When none is running, delete it and run this again") from None
     try:
         yield
     finally:

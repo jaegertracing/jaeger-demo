@@ -38,11 +38,12 @@ spec:
 #   host as a case-insensitive regular expression, the "/" path of the Ingress
 #   above included, which still matches every request. The controller matches
 #   the normalized path (decoded, dot segments resolved, slashes merged). An
-#   encoded slash (%2F) in the workspace ID therefore becomes a real slash
-#   before matching, and Dashboards still strips /w/<id%2Fx>/ as one workspace
-#   segment, so the workspace form is (/.*)? rather than /[^/]+: it accepts a
-#   workspace prefix of any number of segments, including none, as in
-#   /w//api/ui_metric after slashes are merged.
+#   encoded slash (%2F) in the workspace ID becomes a real slash before
+#   matching, and in /w/..%2Fx/... the decoded ".." removes the /w segment, so
+#   a rule tied to the /w/ prefix misses it. Dashboards does not decode %2F,
+#   still strips /w/<id>/ as one workspace segment and routes the request to
+#   the usage-counter route. The refusal therefore matches the route behind any
+#   prefix of whole segments, or none: /(.*/)?api/ui_metric (#256).
 # - No cert-manager annotation: the Ingress above requests the certificate
 #   this one shares.
 apiVersion: networking.k8s.io/v1
@@ -59,14 +60,7 @@ spec:
     - host: opensearch.demo.jaegertracing.io
       http:
         paths:
-          - path: /api/ui_metric
-            pathType: ImplementationSpecific
-            backend:
-              service:
-                name: opensearch-dashboards
-                port:
-                  number: 5601
-          - path: /w(/.*)?/api/ui_metric
+          - path: /(.*/)?api/ui_metric
             pathType: ImplementationSpecific
             backend:
               service:

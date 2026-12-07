@@ -146,7 +146,7 @@ class DeployerAccessTests(unittest.TestCase):
         requests = d.named_secret_requests()
         self.assertEqual(sorted((namespace, "", "secrets", "get", name) for namespace, name in engine),
                          sorted(tuple(r) for r in requests))
-        self.assertEqual({"opensearch": 5, "jaeger": 1},
+        self.assertEqual({"opensearch": 5, "jaeger": 2},
                          {namespace: sum(1 for r in requests if r.namespace == namespace) for namespace in ("opensearch", "jaeger")})
         for identity in d.IDENTITIES:
             self.assertLessEqual(set(requests), set(d.required(identity)))

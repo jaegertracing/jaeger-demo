@@ -51,6 +51,25 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
   fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
+### Security
+
+- The OpenSearch REST port serves TLS, and every client verifies it: Jaeger and
+  its index cleaner against the new `jaeger/opensearch-ca` Secret, Dashboards and
+  the operator scripts against the bootstrapped `root-ca.pem`. The node
+  certificate names the Service and `localhost`; `opensearch_security.py`
+  creates the CA copy in `bootstrap`, reports the certificate's names in
+  `status` and replaces the pair with `reissue`. `bootstrap`, `rotate` and
+  `reissue` hold one lock, and `reissue` puts the old pair back if the copy
+  cannot be written. `status` fails while the copy holds another CA, and
+  `bootstrap` refuses to create a CA beside an existing copy. Both engines
+  refuse an OpenSearch or Jaeger upgrade while the CA copy is absent, the Jaeger
+  configuration gate accepts exactly its mount, and the scripts engine checks
+  OpenSearch for a fresh trace after the OTel Jaeger upgrade when a run selects
+  both. The next deployment restarts OpenSearch, Dashboards and Jaeger, and
+  needs `reissue` first for a certificate created before this change
+  ([#247](https://github.com/jaegertracing/jaeger-demo/pull/247),
+  fixes [#219](https://github.com/jaegertracing/jaeger-demo/issues/219)).
+
 ## 2026-12-06
 
 ### Changed

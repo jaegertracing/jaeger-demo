@@ -542,7 +542,13 @@ REQUIRED_SECRETS = {
                               ("opensearch-operator-curl", ("curlrc",))),
     "opensearch/opensearch-dashboards": (("opensearch-dashboards-account", ("username", "password", "cookie")),
                                          ("opensearch-workspace-bootstrap-curl", ("curlrc",))),
-    "jaeger/jaeger": (("jaeger-opensearch-credentials", ("password",)),),
+    "jaeger/jaeger": (("jaeger-opensearch-credentials", ("password",)), ("opensearch-ca", ("ca-cert.pem",))),
+}
+# Secrets in another namespace that a release needs its clients to hold first: OpenSearch serves
+# TLS on the REST port, so an upgrade that Jaeger could not follow for want of its CA copy would
+# stop trace ingestion (#219). (namespace, name, keys) per release.
+PREREQUISITE_SECRETS = {
+    "opensearch/opensearch": (("jaeger", "opensearch-ca", ("ca-cert.pem",)),),
 }
 KEY_NAMES = 'go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}'
 
@@ -550,8 +556,8 @@ KEY_NAMES = 'go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"
 def required_secrets(run, rows):
     """Refuse while a referenced Secret, a key of it or the key's value is absent. Prints key names, never a value."""
     for row in rows:
-        namespace = row["id"].split("/")[0]
-        for name, keys in REQUIRED_SECRETS.get(row["id"], ()):
+        own = [(row["id"].split("/")[0], name, keys) for name, keys in REQUIRED_SECRETS.get(row["id"], ())]
+        for namespace, name, keys in own + list(PREREQUISITE_SECRETS.get(row["id"], ())):
             found = run(["kubectl", "-n", namespace, "get", "secret", name, "--ignore-not-found", "-o", KEY_NAMES],
                         capture=True).stdout.split()
             absent = sorted(set(keys) - set(found))

@@ -276,7 +276,7 @@ ingestion while every pod still reports `Running`. To size retention, keep
 of the volume: the cleaner runs once a day, on the chart's `55 23 * * *`
 schedule, and the current day's index is still growing. Read the daily index
 sizes with
-`curl -s -K /usr/share/opensearch/config/operator/curlrc 'localhost:9200/_cat/indices/jaeger-main-*?h=index,store.size&s=index'`
+`curl -fsS --cacert /usr/share/opensearch/config/certs/root-ca.pem -K /usr/share/opensearch/config/operator/curlrc 'https://localhost:9200/_cat/indices/jaeger-main-*?h=index,store.size&s=index'`
 in the `opensearch` container, and recheck them after a chart or load generator
 change ([#187](https://github.com/jaegertracing/jaeger-demo/issues/187)).
 
@@ -319,13 +319,25 @@ own cluster:
   python3 ../../scripts/demo/opensearch_security.py bootstrap --context "$(kubectl config current-context)"
   ```
 
+  An installation bootstrapped before TLS on the REST port
+  ([#219](https://github.com/jaegertracing/jaeger-demo/issues/219)) has a node
+  certificate that names no address, so after `bootstrap` run
+  `opensearch_security.py status`. While it reports missing names, run
+  `opensearch_security.py reissue` before the upgrade, which then restarts
+  OpenSearch, Dashboards and Jaeger onto the new certificates
+  ([Turning on TLS for the REST port](../../docs/releases.md#turning-on-tls-for-the-rest-port)).
+
 - **Clean install.** `./deploy-all.sh clean` deletes both namespaces and the
   Secrets with them, then creates the namespaces and the Secrets again before it
   installs anything. It needs no separate step.
 
-The REST port (9200) is plain HTTP inside the cluster and has no public route
-([#219](https://github.com/jaegertracing/jaeger-demo/issues/219) tracks TLS).
-Port 9200 through `start-port-forward.sh` now needs credentials.
+The REST port (9200) serves TLS inside the cluster and has no public route
+([#219](https://github.com/jaegertracing/jaeger-demo/issues/219)). Its
+certificate is signed by the CA that `bootstrap` creates, in
+`opensearch/opensearch-security-certs` (`root-ca.pem`). Port 9200 through
+`start-port-forward.sh` needs credentials and that CA, for example
+`curl --cacert root-ca.pem https://localhost:9200/`; the certificate names
+`localhost`.
 
 **Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage counters
 with the server's own identity, and no Dashboards setting removes the route. A

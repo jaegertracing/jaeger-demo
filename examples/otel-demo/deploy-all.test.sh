@@ -263,7 +263,7 @@ run_with_credentials() {
             unreadable) return 1 ;;
             absent | "$5") ;;
             other) printf "other\n" ;;
-            *) printf "%s\n" root-ca.pem node.pem node-key.pem internal_users.yml curlrc username password cookie ;;
+            *) printf "%s\n" root-ca.pem node.pem node-key.pem internal_users.yml curlrc username password cookie ca-cert.pem ;;
           esac
           ;;
         "config current-context") printf "fixture-context\n" ;;
@@ -302,14 +302,16 @@ testUpgradeRequiresTheCredentialsBeforeItsFirstChange() {
     assertEquals "" "$(grep '^read ' <<<"$output" | grep -vF " $template")"
   done
   # Each scope reads the Secrets of its own releases, the OpenSearch ones first.
-  assertEquals "jaeger/jaeger-opensearch-credentials" \
+  assertEquals "jaeger/jaeger-opensearch-credentials jaeger/opensearch-ca" \
     "$(run_with_credentials upgrade jaeger present | sed -n 's/^read \([^ ]*\) .*/\1/p' | paste -sd' ' -)"
-  assertEquals "opensearch/opensearch-security-certs opensearch/opensearch-internal-users opensearch/opensearch-operator-curl opensearch/opensearch-dashboards-account opensearch/opensearch-workspace-bootstrap-curl" \
+  # An OpenSearch upgrade also needs Jaeger's CA copy, without which Jaeger could not follow it onto TLS.
+  assertEquals "opensearch/opensearch-security-certs opensearch/opensearch-internal-users opensearch/opensearch-operator-curl opensearch/opensearch-dashboards-account opensearch/opensearch-workspace-bootstrap-curl jaeger/opensearch-ca" \
     "$(run_with_credentials upgrade opensearch present | sed -n 's/^read \([^ ]*\) .*/\1/p' | paste -sd' ' -)"
-  assertEquals 6 "$(run_with_credentials upgrade all present | grep -c '^read ')"
+  # With both stacks the CA copy is read for each.
+  assertEquals 8 "$(run_with_credentials upgrade all present | grep -c '^read ')"
   # One missing Secret is enough, whichever it is.
   for secret in opensearch-security-certs opensearch-internal-users opensearch-operator-curl \
-    opensearch-dashboards-account opensearch-workspace-bootstrap-curl jaeger-opensearch-credentials; do
+    opensearch-dashboards-account opensearch-workspace-bootstrap-curl jaeger-opensearch-credentials opensearch-ca; do
     output=$(run_with_credentials upgrade all "$secret")
     assertNotEquals "an upgrade must stop without $secret" 0 "$?"
     assertContains "$output" "/$secret is missing or has no value for "
@@ -449,7 +451,7 @@ run_hotrod_upgrade() {
     kubectl() {
       if [[ "$*" == "-n "*" get secret "*" --ignore-not-found -o go-template="* ]]; then
         # The OpenSearch credential Secrets are present (#216); their reads write nothing.
-        printf "%s\n" username password
+        printf "%s\n" username password ca-cert.pem
       elif [[ "$1 $2 $3" != "get deployment jaeger-hotrod" ]]; then
         [[ "$1" == get ]] || printf "kubectl %s\n" "$*"
       elif [[ "$*" == *jsonpath=* ]]; then
@@ -1010,7 +1012,9 @@ testPinnedOpenSearchChartsRenderMatchingImagesAndStorageIdentity() {
   assertNotContains "$rendered" "DISABLE_SECURITY_PLUGIN"
   assertNotContains "$rendered" "plugins.security.disabled"
   assertContains "$rendered" "name: DISABLE_INSTALL_DEMO_CONFIG"
-  assertContains "$rendered" "plugins.security.ssl.http.enabled: false"
+  # The REST port serves TLS with the bootstrapped node certificate (#219).
+  assertContains "$rendered" "plugins.security.ssl.http.enabled: true"
+  assertContains "$rendered" "plugins.security.ssl.http.pemcert_filepath: certs/node.pem"
   assertContains "$rendered" "anonymous_auth_enabled: true"
   assertContains "$rendered" "name: opensearch-security-policy"
   for secret in opensearch-security-certs opensearch-internal-users opensearch-operator-curl; do

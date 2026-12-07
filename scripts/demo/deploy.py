@@ -137,17 +137,30 @@ def opensearch_data_binding(get=None):
     return claims[0], uid, pv
 
 
-def deploy_component(component, env):
+def component_env(component, env):
+    stack, scope = COMPONENTS[component]
+    return dict(env, JAEGER_DEMO_STACK=stack, JAEGER_DEMO_DEPLOY_SCOPE=scope, JAEGER_OTEL_DEMO_DEPLOY_SCOPE=scope)
+
+
+def verify_opensearch(env):
+    """The engine version over TLS, the Dashboards version and a fresh trace (verify_trace.py)."""
+    pins = dict(PIN_LINE.findall((ROOT / "examples/otel-demo/deploy-all.sh").read_text()))
+    run(["python3", str(ROOT / "scripts/demo/verify_trace.py"), pins["OPENSEARCH_CHART_VERSION"],
+         pins["OPENSEARCH_DASHBOARDS_CHART_VERSION"]], env=component_env("opensearch", env))
+
+
+def deploy_component(component, env, verify=True):
     stack, scope = COMPONENTS[component]
     directory = ROOT / "examples" / ("otel-demo" if stack == "otel" else "oci")
-    child_env = dict(env, JAEGER_DEMO_STACK=stack, JAEGER_DEMO_DEPLOY_SCOPE=scope,
-                     JAEGER_OTEL_DEMO_DEPLOY_SCOPE=scope)
     mode = env.get("JAEGER_DEMO_DEPLOY_MODE", "upgrade")
+    child_env = component_env(component, env)
+    if not verify:
+        # The public smoke checks read Jaeger through OpenSearch, so a deferred OpenSearch upgrade
+        # leaves them to the Jaeger deployment that follows it.
+        child_env["RUN_PUBLIC_SMOKE_TESTS"] = "false"
     run(["bash", str(directory / "deploy-all.sh"), mode], env=child_env)
-    if scope == "opensearch":
-        pins = dict(PIN_LINE.findall((directory / "deploy-all.sh").read_text()))
-        run(["python3", str(ROOT / "scripts/demo/verify_trace.py"), pins["OPENSEARCH_CHART_VERSION"],
-             pins["OPENSEARCH_DASHBOARDS_CHART_VERSION"]], env=child_env)
+    if scope == "opensearch" and verify:
+        verify_opensearch(env)
 
 
 def reconcile(env, root=ROOT):
@@ -189,6 +202,10 @@ def reconcile(env, root=ROOT):
         handover.preflight(env, stack, mode, scope)
     failures = []
     snapshots_resolved = False
+    # An OpenSearch change can leave the running Jaeger unable to write until Jaeger is upgraded
+    # too, as turning on TLS for the REST port does (#219). When a run selects both, OpenSearch's
+    # fresh-trace check runs after the OTel Jaeger upgrade.
+    deferred = "opensearch" in selected and "otel-jaeger" in selected
     for name in selected:
         if name.startswith("otel-") and "opensearch" in failures:
             print(f"::error::{name}: blocked by failed OpenSearch deployment", flush=True)
@@ -205,11 +222,25 @@ def reconcile(env, root=ROOT):
                         raise ValueError("Handover image resolution changed the reviewed commit tags")
                 snapshots_resolved = True
             print(f"::group::Deploy {name}", flush=True)
+            if name == "opensearch" and deferred:
+                deploy_component(name, env, verify=False)
+                print("opensearch: upgraded; its verification runs after otel-jaeger", flush=True)
+                continue
             deploy_component(name, env)
+            if name == "otel-jaeger" and deferred:
+                try:
+                    verify_opensearch(env)
+                except subprocess.CalledProcessError as error:
+                    print(f"::error::opensearch: {error}", flush=True)
+                    failures.append("opensearch")
             print(f"{name}: deployed successfully", flush=True)
         except subprocess.CalledProcessError as error:
             print(f"::error::{name}: {error}", flush=True)
             failures.append(name)
+            if name == "otel-jaeger" and deferred and "opensearch" not in failures:
+                # Its fresh-trace check needs the upgraded Jaeger, so OpenSearch stays unverified.
+                print("::error::opensearch: not verified, because otel-jaeger failed", flush=True)
+                failures.append("opensearch")
         finally:
             print("::endgroup::", flush=True)
     summary = "\n".join(f"- {name}: {'FAILED' if name in failures else 'deployed'}" for name in selected)

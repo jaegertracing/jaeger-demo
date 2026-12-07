@@ -96,12 +96,15 @@ def deployed_app_version(release, chart_version):
 # (docs/releases.md#opensearch-credentials). curl reads the file itself, so no password is on a
 # command line or in a log. opensearch_reset.py and opensearch-expand-volume.sh use the same file.
 OPERATOR_CREDENTIALS = "/usr/share/opensearch/config/operator/curlrc"
+# The REST port serves TLS; curl in the container verifies it against the mounted CA (#219).
+OPERATOR_CA = "/usr/share/opensearch/config/certs/root-ca.pem"
 
 
 def verify(opensearch_chart, dashboards_chart):
     version = deployed_app_version("opensearch", opensearch_chart)
     output = subprocess.run(["kubectl", "-n", "opensearch", "exec", "opensearch-cluster-single-0", "-c", "opensearch", "--",
-                             "curl", "-fsS", "-K", OPERATOR_CREDENTIALS, "http://localhost:9200/"],
+                             "curl", "-fsS", "--cacert", OPERATOR_CA, "-K", OPERATOR_CREDENTIALS,
+                             "https://localhost:9200/"],
                             check=True, capture_output=True, text=True)
     if json.loads(output.stdout)["version"]["number"] != version:
         raise RuntimeError("Live OpenSearch version does not match the deployed chart's application version")

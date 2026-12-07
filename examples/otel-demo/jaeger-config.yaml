@@ -29,7 +29,7 @@ extensions:
       some_storage: &opensearch_config
         opensearch:
           server_urls:
-            - http://opensearch-cluster-single.opensearch.svc.cluster.local:9200
+            - https://opensearch-cluster-single.opensearch.svc.cluster.local:9200
           # The password comes from the jaeger-opensearch-credentials Secret,
           # which the chart puts in ES_PASSWORD (storage.elasticsearch in
           # jaeger-values.yaml). It never enters this file or the ConfigMap.
@@ -37,6 +37,10 @@ extensions:
             basic:
               username: jaeger
               password: ${env:ES_PASSWORD}
+          # The REST certificate is verified against the CA of opensearch_security.py
+          # bootstrap, mounted from the jaeger/opensearch-ca Secret (#219).
+          tls: &opensearch_tls
+            ca_file: /es-tls/ca-cert.pem
           max_span_age: 720h
           indices:
             index_prefix: "jaeger-main"
@@ -64,8 +68,9 @@ extensions:
       another_storage:
         opensearch:
           server_urls:
-            - http://opensearch-cluster-single.opensearch.svc.cluster.local:9200
+            - https://opensearch-cluster-single.opensearch.svc.cluster.local:9200
           auth: *opensearch_auth
+          tls: *opensearch_tls
           indices:
             index_prefix: "jaeger-archive"
             spans:

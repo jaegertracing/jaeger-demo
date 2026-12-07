@@ -47,7 +47,12 @@ def selection():
             "sources": src, "images": {n: values for n in p.STACKS}}
 
 
-def render(stack, src, env=(), env_from=None):
+CA_MOUNT = {"name": "opensearch-ca", "mountPath": "/es-tls/ca-cert.pem", "subPath": "ca-cert.pem", "readOnly": True}
+CA_VOLUME = {"name": "opensearch-ca", "secret": {"secretName": "opensearch-ca"}}
+
+
+def render(stack, src, env=(), env_from=None, ca=None):
+    """A stack's Jaeger render; the OTel one mounts the OpenSearch CA unless `ca` gives another (mount, volume)."""
     ns = p.STACKS[stack]
     config = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "config", "namespace": ns},
               "data": {"user-config.yaml": f"example: {stack}\n"}}
@@ -58,9 +63,14 @@ def render(stack, src, env=(), env_from=None):
                "volumeMounts": [{"name": "c", "mountPath": "/etc/jaeger"}, {"name": "u", "mountPath": "/etc/jaeger/ui-config"}]}
     if env_from:
         backend["envFrom"] = env_from
+    volumes = [{"name": "c", "configMap": {"name": "config"}}, {"name": "u", "configMap": {"name": "ui-config"}}]
+    mount, volume = ca if ca is not None else ((CA_MOUNT, CA_VOLUME) if stack == "otel" else (None, None))
+    if mount:
+        backend["volumeMounts"].append(mount)
+    if volume:
+        volumes.append(volume)
     pod = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "jaeger"},
-           "spec": {"template": {"spec": {"containers": [backend], "volumes": [
-               {"name": "c", "configMap": {"name": "config"}}, {"name": "u", "configMap": {"name": "ui-config"}}]}}}}
+           "spec": {"template": {"spec": {"containers": [backend], "volumes": volumes}}}}
     hotrod = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "jaeger-hotrod"},
               "spec": {"template": {"spec": {"containers": [{"name": "jaeger-hotrod", "image": src["hotrod"]["reference"]}]}}}}
     return yaml.safe_dump_all([config, ui, pod, hotrod]).encode()
@@ -262,7 +272,23 @@ class CompatibilityTests(unittest.TestCase):
                 wrong = self.renders["otel"].replace(self.dat["sources"]["hotrod"]["reference"].encode(), b"mutable:latest")
                 p.validate(self.selection, p.sha(self.selection), dict(self.renders, otel=wrong), "podman")
             with self.assertRaisesRegex(ValueError, "exactly one"):
-                p.validate(self.selection, p.sha(self.selection), dict(self.renders, otel=self.renders["oci"]), "podman")
+                # The OCI render with the CA mount, so that the stack's namespace is what refuses it.
+                oci_as_otel = render("oci", self.dat["sources"], ca=(CA_MOUNT, CA_VOLUME))
+                p.validate(self.selection, p.sha(self.selection), dict(self.renders, otel=oci_as_otel), "podman")
+            # The OpenSearch CA is the one extra mount, only on OTel, only of that Secret key, read-only (#219).
+            src = self.dat["sources"]
+            for stack, ca, reason in [
+                ("otel", (None, None), "Unsupported Jaeger configuration volume mounts"),
+                ("otel", (dict(CA_MOUNT, subPath="node-key.pem"), CA_VOLUME), "Unexpected mount"),
+                ("otel", (dict(CA_MOUNT, readOnly=False), CA_VOLUME), "Unexpected mount"),
+                ("otel", (CA_MOUNT, {"name": "opensearch-ca", "secret": {"secretName": "opensearch-security-certs"}}),
+                 "Unexpected volume"),
+                ("otel", (dict(CA_MOUNT, mountPath="/etc/other"), CA_VOLUME), "Unsupported Jaeger configuration"),
+                ("oci", (CA_MOUNT, CA_VOLUME), "Unsupported Jaeger configuration volume mounts"),
+            ]:
+                with self.subTest(stack=stack, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    p.validate(self.selection, p.sha(self.selection), dict(self.renders, **{stack: render(stack, src, ca=ca)}),
+                               "podman")
             runtime.assert_not_called()
 
     @patch.object(p, "registry_image", side_effect=lambda repo, tag, frozen: frozen)

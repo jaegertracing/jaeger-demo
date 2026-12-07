@@ -180,6 +180,11 @@ def resolve(event, overrides, core_main=None):
 # the gate gives the binary a fixed placeholder. Any other reference stays unresolved.
 SECRET_ENV = {"otel": {"ES_PASSWORD": {"name": "jaeger-opensearch-credentials", "key": "password"}}}
 SECRET_PLACEHOLDER = "placeholder-not-a-credential"
+# The one Jaeger file mount besides its configuration: the OTel Jaeger's copy of the OpenSearch CA,
+# which its configuration names in tls.ca_file (#219). `jaeger validate` checks that setting without
+# reading the file, so the gate allows exactly this mount of exactly this Secret key and no other.
+SECRET_MOUNTS = {"otel": {"/es-tls/ca-cert.pem": {"name": "opensearch-ca", "secretName": "opensearch-ca",
+                                                  "subPath": "ca-cert.pem"}}}
 
 
 def named(items, predicate, label):
@@ -204,8 +209,16 @@ def config_inputs(render, stack, sources):
             f"Rendered {stack} images differ from the selected digests")
     require(not backend.get("command") and backend["args"] == ["--config", "/etc/jaeger/user-config.yaml"],
             "Unexpected Jaeger entrypoint or config arguments")
-    require({m["mountPath"] for m in backend["volumeMounts"]} == {"/etc/jaeger", "/etc/jaeger/ui-config"},
+    allowed = SECRET_MOUNTS.get(stack, {})
+    require({m["mountPath"] for m in backend["volumeMounts"]} == {"/etc/jaeger", "/etc/jaeger/ui-config", *allowed},
             "Unsupported Jaeger configuration volume mounts")
+    for path, expected in allowed.items():
+        mount = named(backend["volumeMounts"], lambda m: m["mountPath"] == path, path)
+        require(mount == {"name": expected["name"], "mountPath": path, "subPath": expected["subPath"], "readOnly": True},
+                "Unexpected mount of " + path)
+        volume = named(spec["volumes"], lambda v: v["name"] == mount["name"], mount["name"])
+        require(volume == {"name": expected["name"], "secret": {"secretName": expected["secretName"]}},
+                "Unexpected volume for " + path)
     files = {}
     for directory, filename in (("/etc/jaeger", "user-config.yaml"), ("/etc/jaeger/ui-config", "ui-config.json")):
         mount = named(backend["volumeMounts"], lambda m: m["mountPath"] == directory, directory)

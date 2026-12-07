@@ -6,10 +6,13 @@
 
 An administrator runs `bootstrap` once, before the first deployment that references a Secret
 below (docs/releases.md#opensearch-credentials). It creates each absent Secret: a random
-password per account, the internal users file with their hashes, and the transport
-certificates. A Secret that exists is kept, so a second run changes nothing.
+password per account, the internal users file with their hashes, the node certificates
+for the transport and REST layers, and the clients' copy of their CA. A Secret that exists
+is kept, so a second run changes nothing.
 
-`status` reports which Secrets exist. `apply` sends the reviewed roles and role mappings of
+`status` reports which Secrets exist and the names the node certificate covers, and fails
+while a Secret, a client address or a matching CA copy is missing. `reissue` replaces the
+certificates and the CA copy as a pair (docs/releases.md#reissuing-the-certificates). `apply` sends the reviewed roles and role mappings of
 examples/otel-demo/opensearch-values.yaml to a running cluster, which loads those files by
 itself only on its first secured start (docs/releases.md#changing-the-security-policy).
 `rotate --user <name>` replaces one account's password in the running cluster, in its Secret
@@ -23,6 +26,7 @@ HTTP status codes only.
 
 import argparse
 import base64
+import contextlib
 from collections import namedtuple
 import json
 from pathlib import Path
@@ -45,7 +49,9 @@ NAMESPACE = "opensearch"
 STATEFULSET = "opensearch-cluster-single"
 POD = STATEFULSET + "-0"
 CONTAINER = "opensearch"
-API = "http://localhost:9200/"
+API = "https://localhost:9200/"
+# The CA inside the OpenSearch container, from the opensearch-security-certs Secret.
+CA_IN_POD = "/usr/share/opensearch/config/certs/root-ca.pem"
 IMAGE = "docker.io/opensearchproject/opensearch"
 
 # One row per OpenSearch internal user: the Secret that holds its password, the form its reader
@@ -67,6 +73,12 @@ FORM_KEYS = {"password": ("password",), "curlrc": ("curlrc",), "dashboards": ("u
 # Derived from the accounts, and created last: its presence means the bootstrap completed.
 USERS = ("opensearch-internal-users", ("internal_users.yml",))
 CERTIFICATES = ("opensearch-security-certs", ("root-ca.pem", "node.pem", "node-key.pem"))
+# The CA alone, for the clients outside the opensearch namespace: Jaeger and its index cleaner.
+CA_SECRET = ("jaeger", "opensearch-ca", ("ca-cert.pem",))
+# Every name a client uses for the REST port: the Service in each form and, inside the Pod, localhost.
+SERVICE = STATEFULSET + "." + NAMESPACE + ".svc.cluster.local"
+NODE_NAMES = ("DNS:" + STATEFULSET, "DNS:" + STATEFULSET + "." + NAMESPACE, "DNS:" + STATEFULSET + "." + NAMESPACE + ".svc",
+              "DNS:" + SERVICE, "DNS:localhost", "IP Address:127.0.0.1")
 # The node subject must equal plugins.security.nodes_dn in the values file.
 CA_SUBJECT = "/O=jaeger-demo/CN=opensearch-ca"
 NODE_SUBJECT = "/O=jaeger-demo/CN=opensearch-cluster-single"
@@ -97,7 +109,8 @@ def kubectl(context, args, body=None):
 def secret_rows():
     """Every Secret of the bootstrap: (namespace, name, keys, reader)."""
     rows = [(account.namespace, account.secret, FORM_KEYS[account.form], account.reader) for account in ACCOUNTS]
-    rows.append((NAMESPACE, CERTIFICATES[0], CERTIFICATES[1], "the OpenSearch transport layer"))
+    rows.append((NAMESPACE, CERTIFICATES[0], CERTIFICATES[1], "the OpenSearch transport and REST layers"))
+    rows.append((CA_SECRET[0], CA_SECRET[1], CA_SECRET[2], "Jaeger and its index cleaner, to verify the REST certificate"))
     rows.append((NAMESPACE, USERS[0], USERS[1], "the security plugin, on its first secured start"))
     return rows
 
@@ -208,7 +221,11 @@ def internal_users(hashes):
 
 
 def certificates(run=subprocess.run):
-    """A new CA and one node certificate. The CA key is discarded, so the pair is replaced as a whole."""
+    """A new CA and one node certificate. The CA key is discarded, so the pair is replaced as a whole.
+
+    The node certificate serves the transport and the REST layer, so it names the Service in each
+    form a client uses and, for the scripts inside the Pod, localhost.
+    """
     with tempfile.TemporaryDirectory() as temp:
         def openssl(*args):
             done = run(["openssl", *args], cwd=temp, capture_output=True)
@@ -221,13 +238,26 @@ def certificates(run=subprocess.run):
         # genpkey writes PKCS#8, which the plugin requires for the node key.
         openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", "node-key.pem")
         openssl("req", "-new", "-key", "node-key.pem", "-subj", NODE_SUBJECT, "-out", "node.csr")
+        sans = ",".join(name.replace("IP Address:", "IP:") for name in NODE_NAMES)
+        (Path(temp) / "node.ext").write_text("subjectAltName = " + sans + "\n"
+                                             "keyUsage = critical, digitalSignature, keyEncipherment\n"
+                                             "extendedKeyUsage = serverAuth, clientAuth\n")
         openssl("x509", "-req", "-in", "node.csr", "-CA", "root-ca.pem", "-CAkey", "ca-key.pem", "-CAcreateserial",
-                "-sha256", "-days", CERTIFICATE_DAYS, "-out", "node.pem")
+                "-sha256", "-days", CERTIFICATE_DAYS, "-extfile", "node.ext", "-out", "node.pem")
         return {key: (Path(temp) / key).read_bytes() for key in CERTIFICATES[1]}
 
 
 def bootstrap(context, run=kubectl, new_password=lambda: secrets.token_urlsafe(32), hasher=None, make_certificates=certificates):
-    """Create each absent Secret. Returns {(namespace, name): "created" | "kept"}; refuses a state it cannot complete."""
+    """Create each absent Secret. Returns {(namespace, name): "created" | "kept"}; refuses a state it cannot complete.
+
+    It holds the lock of rotate and reissue, so a concurrent reissue cannot replace the CA between
+    the read of the certificates and the creation of the clients' copy.
+    """
+    with security_lock(context, run):
+        return bootstrap_locked(context, run, new_password, hasher, make_certificates)
+
+
+def bootstrap_locked(context, run, new_password, hasher, make_certificates):
     found = states(run, context)
     incomplete = sorted(key for key, state in found.items() if state == "incomplete")
     if incomplete:
@@ -239,6 +269,10 @@ def bootstrap(context, run=kubectl, new_password=lambda: secrets.token_urlsafe(3
         raise Refused(f"The internal users exist but Secret {absent[0].namespace}/{absent[0].secret} is absent, so a new "
                       "password could not match its stored hash; nothing was created "
                       "(docs/releases.md#replacing-the-credentials)")
+    if found[(NAMESPACE, CERTIFICATES[0])] == "absent" and found[CA_SECRET[:2]] == "present":
+        raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} exists but {NAMESPACE}/{CERTIFICATES[0]} is absent, so a new "
+                      "CA would not match the clients' copy; nothing was created. Delete the copy as well and run "
+                      "this again (docs/releases.md#reissuing-the-certificates)")
     # Everything that can fail runs before the first Secret is created.
     created = {}
     passwords = {account.user: new_password() for account in absent}
@@ -246,6 +280,10 @@ def bootstrap(context, run=kubectl, new_password=lambda: secrets.token_urlsafe(3
         created[(account.namespace, account.secret)] = account_data(account, passwords[account.user], new_password)
     if found[(NAMESPACE, CERTIFICATES[0])] == "absent":
         created[(NAMESPACE, CERTIFICATES[0])] = make_certificates()
+    if found[CA_SECRET[:2]] == "absent":
+        certs = created.get((NAMESPACE, CERTIFICATES[0]))
+        ca = certs["root-ca.pem"] if certs else read_key(run, context, NAMESPACE, CERTIFICATES[0], "root-ca.pem")
+        created[CA_SECRET[:2]] = {CA_SECRET[2][0]: ca}
     if found[users] == "absent":
         for account in ACCOUNTS:
             if account.user not in passwords:
@@ -257,6 +295,109 @@ def bootstrap(context, run=kubectl, new_password=lambda: secrets.token_urlsafe(3
         # create, not apply: apply would copy the values into an annotation of the Secret.
         run(context, ["create", "-f", "-"], json.dumps(manifest(namespace, name, data)))
     return {key: "created" if key in created else "kept" for key in found}
+
+
+def read_key(run, context, namespace, name, key):
+    """One key of a Secret, decoded. Only used for the public CA and certificate."""
+    escaped = key.replace(".", "\\.")
+    return base64.b64decode(run(context, ["-n", namespace, "get", "secret", name, "-o", "jsonpath={.data." + escaped + "}"]))
+
+
+def ca_copy_matches(run, context, rows):
+    """Whether the clients' CA copy is the CA of the node certificate; True unless both Secrets are present."""
+    if rows[(NAMESPACE, CERTIFICATES[0])] != "present" or rows[CA_SECRET[:2]] != "present":
+        return True
+    return (read_key(run, context, NAMESPACE, CERTIFICATES[0], "root-ca.pem") ==
+            read_key(run, context, CA_SECRET[0], CA_SECRET[1], CA_SECRET[2][0]))
+
+
+def certificate_names(run, context, parse=None):
+    """The subject alternative names of the live node certificate, or None without the Secret. Prints no key."""
+    if key_names(run, context, NAMESPACE, CERTIFICATES[0]) is None:
+        return None
+    pem = read_key(run, context, NAMESPACE, CERTIFICATES[0], "node.pem")
+    if parse is None:
+        def parse(data):
+            # -text, not -ext: LibreSSL, the openssl of macOS, has no -ext.
+            try:
+                done = subprocess.run(["openssl", "x509", "-noout", "-text"], input=data, capture_output=True)
+            except FileNotFoundError:
+                raise Refused("status reads the node certificate's names with openssl, which is not installed") from None
+            if done.returncode:
+                raise Refused("openssl could not read the node certificate")
+            return done.stdout.decode()
+    lines = [line.strip() for line in parse(pem).splitlines()]
+    heading = "X509v3 Subject Alternative Name:"
+    found = [lines[i + 1] for i, line in enumerate(lines[:-1]) if line.startswith(heading)]
+    return [name.strip() for name in (found[0] if found else "").split(",") if name.strip()]
+
+
+def reissue(context, run=kubectl, make_certificates=certificates):
+    """Replace the CA and node certificate as a pair, and the CA copy that the clients read.
+
+    The running engine keeps the certificates it started with: restart OpenSearch, then Jaeger and
+    Dashboards, so that all of them read the new pair (docs/releases.md#reissuing-the-certificates).
+    """
+    found = states(run, context)
+    if found[(NAMESPACE, CERTIFICATES[0])] != "present":
+        raise Refused(f"Secret {NAMESPACE}/{CERTIFICATES[0]} is not present; run bootstrap first")
+    if found[CA_SECRET[:2]] == "incomplete":
+        raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} exists without a value for each of its keys; nothing was "
+                      "changed. Inspect it before deleting it")
+    certs = make_certificates()  # Before the lock: it needs no cluster and can fail without a change.
+    with security_lock(context, run):
+        return reissue_locked(context, run, certs)
+
+
+def reissue_locked(context, run, certs):
+    """The reissue itself. What a failed write puts back is read here, after the lock was taken.
+
+    A write whose response is lost may still have been committed, so after any failed write the
+    outcome is read back from the cluster rather than assumed.
+    """
+    pair = (NAMESPACE, CERTIFICATES[0])
+    original = {key: read_key(run, context, NAMESPACE, CERTIFICATES[0], key) for key in CERTIFICATES[1]}
+    copy_verb = "replace" if key_names(run, context, *CA_SECRET[:2]) is not None else "create"
+    new_ca = certs["root-ca.pem"]
+    unconfirmed = ("; their state could not be read back. Run status, and reissue again if the names or the CA "
+                   "copy do not match, before anything restarts")
+
+    def live(namespace, name, key):
+        """One key as the cluster holds it now, or None when it cannot be read."""
+        try:
+            return read_key(run, context, namespace, name, key)
+        except Refused:
+            return None
+
+    try:
+        run(context, ["replace", "-f", "-"], json.dumps(manifest(*pair, certs)))
+    except Refused:
+        now = live(*pair, "root-ca.pem")
+        if now == original["root-ca.pem"]:
+            raise Refused(f"Secret {pair[0]}/{pair[1]} could not be replaced; nothing was changed") from None
+        if now != new_ca:
+            raise Refused(f"Secret {pair[0]}/{pair[1]} could not be replaced" + unconfirmed) from None
+        # The replacement was committed although its response was lost: go on to the copy.
+    try:
+        run(context, [copy_verb, "-f", "-"], json.dumps(manifest(*CA_SECRET[:2], {CA_SECRET[2][0]: new_ca})))
+    except Refused:
+        copy = live(*CA_SECRET[:2], CA_SECRET[2][0])
+        if copy is None:
+            raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written" + unconfirmed) from None
+        if copy != new_ca:
+            # The copy still holds the old CA (or none): put the old certificates back and check them.
+            try:
+                run(context, ["replace", "-f", "-"], json.dumps(manifest(*pair, original)))
+            except Refused:
+                pass
+            if live(*pair, "root-ca.pem") != original["root-ca.pem"]:
+                raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written, and the previous certificates "
+                              f"were NOT restored in {pair[0]}/{pair[1]}, which holds a CA the clients' copy does not "
+                              "match. Run reissue again before anything restarts") from None
+            raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written; the previous certificates were "
+                          f"restored in {pair[0]}/{pair[1]}") from None
+        # The copy was committed although its response was lost.
+    return {pair: "replaced", CA_SECRET[:2]: "replaced" if copy_verb == "replace" else "created"}
 
 
 def policy(values=VALUES):
@@ -277,6 +418,7 @@ def curl_config(user, password, method, path, body):
         return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     lines = ["silent", "show-error", 'output = "/dev/null"', 'write-out = "%{http_code}"', "max-time = 60",
+             "cacert = " + quoted(CA_IN_POD),
              "user = " + quoted(user + ":" + password), "request = " + quoted(method),
              "url = " + quoted(API + path)]
     if body is not None:
@@ -310,10 +452,38 @@ def request(context, run, user, password, method, path, body):
                curl_config(user, password, method, path, body)).strip()
 
 
-# One rotation at a time. Each one reads the internal users file, changes one entry and writes the
-# whole file back, so two at once would drop one of the new hashes. kubectl create fails if the
-# ConfigMap exists, which makes it a lock that every administrator's rotation sees.
+# One bootstrap, rotation or reissue at a time. A rotation reads the internal users file, changes one entry and
+# writes the whole file back, so two at once would drop one of the new hashes; two reissues at once
+# could leave the certificates and the clients' CA copy from different runs, as could a bootstrap
+# that copies the CA while a reissue replaces it. kubectl create fails if
+# the ConfigMap exists, which makes it a lock that every administrator's run sees.
 LOCK = "opensearch-security-rotation"
+
+
+@contextlib.contextmanager
+def security_lock(context, run):
+    try:
+        run(context, ["-n", NAMESPACE, "create", "configmap", LOCK])
+    except Refused:
+        try:
+            held = run(context, ["-n", NAMESPACE, "get", "configmap", LOCK, "--ignore-not-found",
+                                 "-o", "jsonpath={.metadata.name}"]).strip()
+        except Refused:
+            held = ""
+        if not held:
+            # Not a held lock: a missing or terminating namespace, refused access or an expired credential.
+            raise Refused(f"The lock ConfigMap {NAMESPACE}/{LOCK} could not be created, and none exists. Nothing was "
+                          f"changed. Check that namespace {NAMESPACE} exists and is active, and the kubeconfig "
+                          "context's access") from None
+        raise Refused(f"ConfigMap {NAMESPACE}/{LOCK} exists: another bootstrap, rotation or reissue is running, or one "
+                      "was interrupted. Nothing was changed. When none is running, delete it and run this again") from None
+    try:
+        yield
+    finally:
+        try:
+            run(context, ["-n", NAMESPACE, "delete", "configmap", LOCK, "--ignore-not-found"])
+        except Refused:
+            print(f"ConfigMap {NAMESPACE}/{LOCK} could not be deleted; delete it before the next run", file=sys.stderr)
 
 
 def rotate(context, user, run=kubectl, new_password=lambda: secrets.token_urlsafe(32), hasher=None):
@@ -328,18 +498,8 @@ def rotate(context, user, run=kubectl, new_password=lambda: secrets.token_urlsaf
     missing = sorted(key for key, state in states(run, context).items() if state != "present")
     if missing:
         raise Refused("Secret %s/%s is not present; run bootstrap first" % missing[0])
-    try:
-        run(context, ["-n", NAMESPACE, "create", "configmap", LOCK])
-    except Refused:
-        raise Refused(f"ConfigMap {NAMESPACE}/{LOCK} exists: another rotation is running, or one was interrupted. "
-                      "Nothing was changed. When none is running, delete it and run this again") from None
-    try:
+    with security_lock(context, run):
         return rotate_locked(context, account, run, new_password, hasher)
-    finally:
-        try:
-            run(context, ["-n", NAMESPACE, "delete", "configmap", LOCK, "--ignore-not-found"])
-        except Refused:
-            print(f"ConfigMap {NAMESPACE}/{LOCK} could not be deleted; delete it before the next rotation", file=sys.stderr)
 
 
 def rotate_locked(context, account, run, new_password, hasher):
@@ -412,7 +572,7 @@ def requirements(which=shutil.which):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("bootstrap", "status", "apply", "rotate", "requirements"))
+    parser.add_argument("command", choices=("bootstrap", "status", "apply", "rotate", "reissue", "requirements"))
     parser.add_argument("--context", default="", help="the kubeconfig context to act on; never the current one by default")
     parser.add_argument("--user", help="for rotate: the account whose password to replace")
     args = parser.parse_args(argv)
@@ -435,14 +595,31 @@ def main(argv=None):
         if args.command == "rotate":
             print(f"Replaced the password of {args.user}. Restart: {rotate(args.context, args.user)}")
             return 0
+        if args.command == "reissue":
+            for (namespace, name), state in reissue(args.context).items():
+                print(f"{state}: Secret {namespace}/{name}")
+            print("Restart OpenSearch, then Jaeger and Dashboards, so that they read the new certificates")
+            return 0
         rows = bootstrap(args.context) if args.command == "bootstrap" else states(kubectl, args.context)
+        # An incomplete certificates Secret is reported by its row; only a complete one is read.
+        names = (certificate_names(kubectl, args.context)
+                 if args.command == "status" and rows[(NAMESPACE, CERTIFICATES[0])] == "present" else None)
+        mismatch = args.command == "status" and not ca_copy_matches(kubectl, args.context, rows)
     except Refused as error:
         print(f"Refused: {error}", file=sys.stderr)
         return 2
     for (namespace, name), state in rows.items():
         keys, reader = readers[(namespace, name)]
         print(f"{state}: Secret {namespace}/{name} (keys {', '.join(keys)}), read by {reader}")
-    return 1 if args.command == "status" and any(state != "present" for state in rows.values()) else 0
+    missing_names = [name for name in NODE_NAMES if name not in names] if names is not None else []
+    if names is not None:
+        # A certificate from before #219 names no Service, so no client could verify it.
+        print("node certificate names: " + (", ".join(names) or "none") +
+              ("; missing " + ", ".join(missing_names) + ": run reissue" if missing_names else ""))
+    if mismatch:
+        print(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} does not hold the CA of {NAMESPACE}/{CERTIFICATES[0]}: run reissue")
+    return 1 if args.command == "status" and (missing_names or mismatch or
+                                              any(state != "present" for state in rows.values())) else 0
 
 
 if __name__ == "__main__":

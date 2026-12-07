@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -23,7 +24,10 @@ DASHBOARDS = yaml.safe_load((ROOT / "examples/otel-demo/opensearch-dashboard-val
 SECRETS = [(namespace, name) for namespace, name, _keys, _reader in security.secret_rows()]
 USERS = ("opensearch", "opensearch-internal-users")
 CERTIFICATES = ("opensearch", "opensearch-security-certs")
+CA_COPY = ("jaeger", "opensearch-ca")
 IMAGE = "docker.io/opensearchproject/opensearch:3.10.0"
+NEW_CERTIFICATES = {"root-ca.pem": b"new-ca-bytes", "node.pem": b"new-certificate-bytes",
+                    "node-key.pem": b"new-private-key-bytes"}
 FAKE_CERTIFICATES = {"root-ca.pem": b"fixture-ca-bytes", "node.pem": b"fixture-certificate-bytes",
                      "node-key.pem": b"fixture-private-key-bytes"}
 
@@ -40,6 +44,10 @@ class Cluster:
         self.unreplaceable, self.image = set(), ""
         # How many more replacements a Secret accepts, and the lock ConfigMaps that exist.
         self.replace_budget, self.locks = {}, set()
+        # A namespace that is absent or terminating refuses every create.
+        self.namespace_gone = False
+        # Secrets whose replacement is committed but whose kubectl call still fails.
+        self.lost_responses = set()
 
     def __call__(self, context, args, body=None):
         self.calls.append((context, list(args), body))
@@ -58,13 +66,17 @@ class Cluster:
             if key in self.replace_budget:
                 self.replace_budget[key] -= 1
             self.secrets[key] = obj["data"]
+            if key in self.lost_responses:
+                raise security.Refused("kubectl replace failed")  # committed, but the response was lost
             return ""
         if "configmap" in args:
             name = args[args.index("configmap") + 1]
             if "create" in args:
-                if name in self.locks:
+                if name in self.locks or self.namespace_gone:
                     raise security.Refused("kubectl create configmap failed")
                 self.locks.add(name)
+            elif "get" in args:
+                return name if name in self.locks else ""
             else:
                 self.locks.discard(name)
             return ""
@@ -79,7 +91,7 @@ class Cluster:
             return name if data is not None else ""
         if output == security.KEY_NAMES:
             return "".join(key + "\n" for key, value in data.items() if value)
-        return data[re.fullmatch(r"jsonpath=\{\.data\.([\w\\.]+)\}", output).group(1).replace("\\", "")]
+        return data[re.fullmatch(r"jsonpath=\{\.data\.([\w\\.-]+)\}", output).group(1).replace("\\", "")]
 
     def creates(self):
         return [json.loads(body) for _context, args, body in self.calls if args[:1] == ["create"]]
@@ -197,11 +209,21 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(security.Refused, "internal users exist but Secret opensearch/opensearch-operator-curl"):
             bootstrap(cluster)
         self.assertEqual([], cluster.creates())
-        # The certificates are independent of the accounts and can be created again alone.
+        # A new CA beside the clients' old copy would leave Jaeger unable to verify the engine.
         cluster = Cluster()
         bootstrap(cluster)
         del cluster.secrets[CERTIFICATES]
-        self.assertEqual("created", bootstrap(cluster)[CERTIFICATES])
+        cluster.calls.clear()
+        with self.assertRaisesRegex(security.Refused, "jaeger/opensearch-ca exists but opensearch/opensearch-security-certs "
+                                                      "is absent"):
+            bootstrap(cluster, make_certificates=lambda: NEW_CERTIFICATES)
+        self.assertEqual([], cluster.creates())
+        # The certificates are independent of the accounts: with the copy gone too, both are created again, as a pair.
+        del cluster.secrets[CA_COPY]
+        result = bootstrap(cluster, make_certificates=lambda: NEW_CERTIFICATES)
+        self.assertEqual(("created", "created"), (result[CERTIFICATES], result[CA_COPY]))
+        self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+        self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
 
     def test_a_password_this_script_did_not_create_is_not_read_into_a_hash(self):
         operator = next(a for a in security.ACCOUNTS if a.user == "demo-operator")
@@ -331,7 +353,7 @@ class ApplyTests(unittest.TestCase):
             self.assertNotIn(admin, " ".join(args))
             self.assertIn(f'user = "security-admin:{admin}"', body)
             self.assertIn('request = "PUT"', body)
-            self.assertRegex(body, r'url = "http://localhost:9200/_plugins/_security/api/(roles|rolesmapping)/[a-z_]+"')
+            self.assertRegex(body, r'url = "https://localhost:9200/_plugins/_security/api/(roles|rolesmapping)/[a-z_]+"')
         role = next(body for _args, body in execs if "/roles/demo_public_read" in body)
         data = re.search(r'^data = "(.*)"$', role, re.M).group(1).replace('\\"', '"').replace("\\\\", "\\")
         self.assertEqual(policy["roles"]["demo_public_read"], json.loads(data))
@@ -348,7 +370,7 @@ class ApplyTests(unittest.TestCase):
         config = security.curl_config("user", "pass", "PUT", "path", {"key": 'a "quoted" \\ value'})
         self.assertIn('data = "{\\"key\\": \\"a \\\\\\"quoted\\\\\\" \\\\\\\\ value\\"}"', config)
         self.assertIn('user = "user:pass"\n', config)
-        self.assertIn('url = "http://localhost:9200/path"\n', config)
+        self.assertIn('url = "https://localhost:9200/path"\n', config)
         self.assertNotIn("data =", security.curl_config("user", "pass", "DELETE", "path", None))
 
 
@@ -369,7 +391,7 @@ class RotateTests(unittest.TestCase):
                 self.assertEqual(security.RESTART[account.user], rotate())
                 # The running cluster first, as security-admin with the password it had before.
                 (request,) = cluster.requests
-                self.assertIn(f'url = "http://localhost:9200/_plugins/_security/api/internalusers/{account.user}"', request)
+                self.assertIn(f'url = "https://localhost:9200/_plugins/_security/api/internalusers/{account.user}"', request)
                 self.assertIn(f'user = "security-admin:{before["security-admin"]}"', request)
                 self.assertIn("$2y$12$" + "h" * 53, request)
                 self.assertNotIn("n" * 43, request)
@@ -456,7 +478,7 @@ class RotateTests(unittest.TestCase):
         def hash_while_another_starts(values):
             # While jaeger's rotation hashes, an administrator starts demo-operator's.
             with self.assertRaisesRegex(security.Refused, "ConfigMap opensearch/opensearch-security-rotation exists: "
-                                                          "another rotation is running") as raised:
+                                                          "another bootstrap, rotation or reissue is running") as raised:
                 security.rotate("fixture", "demo-operator", run=cluster, hasher=lambda v: ["$2y$12$" + "o" * 53])
             second.append(str(raised.exception))
             return ["$2y$12$" + "j" * 53]
@@ -502,6 +524,169 @@ class RotateTests(unittest.TestCase):
         self.assertEqual({account.user for account in security.ACCOUNTS}, set(security.RESTART))
 
 
+class ReissueTests(unittest.TestCase):
+    def issued(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        cluster.calls.clear()
+        return cluster
+
+    def reissue(self, cluster):
+        return security.reissue("fixture", run=cluster, make_certificates=lambda: NEW_CERTIFICATES)
+
+    def test_a_bootstrap_waits_for_no_reissue_and_copies_no_ca_while_one_holds_the_lock(self):
+        # Bootstrap copies the CA into an absent jaeger/opensearch-ca; a reissue between that read and
+        # the copy would leave the copy with the replaced CA. The shared lock rules that out.
+        cluster = self.issued()
+        del cluster.secrets[CA_COPY]
+        cluster.locks.add(security.LOCK)
+        with self.assertRaisesRegex(security.Refused, "another bootstrap, rotation or reissue is running"):
+            bootstrap(cluster)
+        self.assertNotIn(CA_COPY, cluster.secrets)
+        cluster.locks.clear()
+        cluster.calls.clear()
+        self.assertEqual("created", bootstrap(cluster)[CA_COPY])
+        steps = ["lock" if "configmap" in args and "create" in args else "unlock" if "configmap" in args
+                 else "read" if "get" in args else "write" if args[:1] == ["create"] else None
+                 for _c, args, _b in cluster.calls]
+        steps = [step for step in steps if step]
+        self.assertEqual(("lock", "unlock"), (steps[0], steps[-1]))
+        self.assertEqual(set(), cluster.locks)
+
+    def test_the_pair_and_the_clients_copy_are_replaced_together_under_the_lock(self):
+        cluster = self.issued()
+        self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "replaced"}, self.reissue(cluster))
+        self.assertEqual({key: value.decode() for key, value in NEW_CERTIFICATES.items()},
+                         {key: cluster.value(CERTIFICATES, key) for key in NEW_CERTIFICATES})
+        self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+        steps = ["lock" if "configmap" in args and "create" in args else "unlock" if "configmap" in args
+                 else "write" if args[:1] in (["replace"], ["create"]) else None for _c, args, _b in cluster.calls]
+        steps = [step for step in steps if step]
+        self.assertEqual(["lock", "write", "write", "unlock"], steps)
+        self.assertEqual(set(), cluster.locks)
+
+    def test_an_absent_copy_is_created(self):
+        cluster = self.issued()
+        del cluster.secrets[CA_COPY]
+        self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "created"}, self.reissue(cluster))
+        self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+
+    def test_a_failed_lock_without_a_lock_is_not_reported_as_a_held_one(self):
+        # A missing or terminating namespace, refused access or an expired credential: no ConfigMap to delete.
+        cluster = self.issued()
+        cluster.namespace_gone = True
+        before = dict(cluster.secrets)
+        for command in (lambda: self.reissue(cluster), lambda: bootstrap(cluster)):
+            with self.assertRaisesRegex(security.Refused, "could not be created, and none exists. Nothing was changed. "
+                                                          "Check that namespace opensearch exists and is active"):
+                command()
+        self.assertEqual(before, cluster.secrets)
+
+    def test_a_second_run_while_one_holds_the_lock_changes_nothing(self):
+        cluster = self.issued()
+        cluster.locks.add(security.LOCK)
+        before = dict(cluster.secrets)
+        with self.assertRaisesRegex(security.Refused, "another bootstrap, rotation or reissue is running, or one "
+                                                      "was interrupted. Nothing was changed"):
+            self.reissue(cluster)
+        self.assertEqual(before, cluster.secrets)
+        self.assertEqual({security.LOCK}, cluster.locks)
+
+    def test_a_failed_copy_restores_the_previous_certificates(self):
+        cluster = self.issued()
+        before = dict(cluster.secrets)
+        cluster.unreplaceable.add(CA_COPY)
+        with self.assertRaisesRegex(security.Refused, "could not be written; the previous certificates were restored"):
+            self.reissue(cluster)
+        self.assertEqual(before, cluster.secrets)
+        self.assertEqual(set(), cluster.locks)
+
+    def test_a_failed_restoration_says_the_pair_does_not_match(self):
+        cluster = self.issued()
+        cluster.unreplaceable.add(CA_COPY)
+        cluster.replace_budget[CERTIFICATES] = 1
+        with self.assertRaisesRegex(security.Refused, "NOT restored in opensearch/opensearch-security-certs.*"
+                                                      "Run reissue again before anything restarts"):
+            self.reissue(cluster)
+        self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
+        self.assertEqual("fixture-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+
+    def test_a_committed_write_whose_response_is_lost_is_read_back_not_assumed(self):
+        for lost in (CERTIFICATES, CA_COPY):
+            cluster = self.issued()
+            cluster.lost_responses.add(lost)
+            with self.subTest(lost=lost):
+                # Both writes were committed, so the reissue completed and the pair matches.
+                self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "replaced"}, self.reissue(cluster))
+                self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
+                self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+                self.assertEqual(set(), cluster.locks)
+
+    def test_a_restoration_is_checked_by_reading_it_back(self):
+        # The restoring replace reports a failure but was committed: the old pair is back, and said so.
+        cluster = self.issued()
+        before = dict(cluster.secrets)
+        cluster.unreplaceable.add(CA_COPY)
+        writes = []
+        original = cluster.__call__
+
+        def call(context, args, body=None):
+            if args[:1] == ["replace"] and json.loads(body)["metadata"]["name"] == CERTIFICATES[1]:
+                writes.append(body)
+                if len(writes) == 2:
+                    original(context, args, body)
+                    raise security.Refused("kubectl replace failed")
+            return original(context, args, body)
+
+        with self.assertRaisesRegex(security.Refused, "the previous certificates were restored"):
+            security.reissue("fixture", run=call, make_certificates=lambda: NEW_CERTIFICATES)
+        self.assertEqual(before, cluster.secrets)
+
+    def test_a_failed_first_write_changes_nothing(self):
+        cluster = self.issued()
+        before = dict(cluster.secrets)
+        cluster.unreplaceable.add(CERTIFICATES)
+        with self.assertRaisesRegex(security.Refused, "could not be replaced; nothing was changed"):
+            self.reissue(cluster)
+        self.assertEqual(before, cluster.secrets)
+
+    def test_missing_certificates_or_an_incomplete_copy_are_refused_before_the_lock(self):
+        for label, change in (("no certificates", lambda c: c.secrets.pop(CERTIFICATES)),
+                              ("incomplete copy", lambda c: c.secrets.__setitem__(CA_COPY, {"ca-cert.pem": ""}))):
+            cluster = self.issued()
+            change(cluster)
+            with self.subTest(label), self.assertRaises(security.Refused):
+                self.reissue(cluster)
+            self.assertFalse(any("configmap" in args or args[:1] == ["replace"] for _c, args, _b in cluster.calls))
+
+    def test_status_lists_every_row_when_the_certificates_are_incomplete(self):
+        cluster = self.issued()
+        cluster.secrets[CERTIFICATES] = {"root-ca.pem": cluster.secrets[CERTIFICATES]["root-ca.pem"]}
+        with patch.object(security, "kubectl", cluster), \
+                patch.object(security, "certificate_names", side_effect=AssertionError("read")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, security.main(["status", "--context", "fixture"]))
+        self.assertIn("incomplete: Secret opensearch/opensearch-security-certs", out.getvalue())
+        self.assertIn("present: Secret jaeger/opensearch-ca", out.getvalue())
+
+    def test_a_missing_openssl_is_a_refusal_not_a_traceback(self):
+        cluster = self.issued()
+        with patch.object(security.subprocess, "run", side_effect=FileNotFoundError("openssl")), \
+                self.assertRaisesRegex(security.Refused, "openssl, which is not installed"):
+            security.certificate_names(cluster, "fixture")
+
+    def test_status_fails_while_the_copy_holds_another_ca(self):
+        cluster = self.issued()
+        cluster.secrets[CA_COPY] = {"ca-cert.pem": base64.b64encode(b"old-ca-bytes").decode()}
+        with patch.object(security, "kubectl", cluster), \
+                patch.object(security, "certificate_names", return_value=list(security.NODE_NAMES)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, security.main(["status", "--context", "fixture"]))
+        self.assertIn("jaeger/opensearch-ca does not hold the CA of opensearch/opensearch-security-certs: run reissue",
+                      out.getvalue())
+        self.assertNotIn("old-ca-bytes", out.getvalue())
+
+
 class CommandTests(unittest.TestCase):
     def test_the_commands_print_names_and_never_a_value(self):
         cluster = Cluster()
@@ -526,14 +711,57 @@ class CommandTests(unittest.TestCase):
 
     def test_status_exits_non_zero_until_every_secret_is_present(self):
         cluster = Cluster()
-        with patch.object(security, "kubectl", cluster), contextlib.redirect_stdout(io.StringIO()) as out:
+        names = patch.object(security, "certificate_names",
+                             side_effect=lambda run, context: list(security.NODE_NAMES)
+                             if (security.NAMESPACE, security.CERTIFICATES[0]) in cluster.secrets else None)
+        with patch.object(security, "kubectl", cluster), names, contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(1, security.main(["status", "--context", "fixture"]))
             self.assertIn("absent: Secret opensearch/opensearch-internal-users", out.getvalue())
+            self.assertIn("absent: Secret jaeger/opensearch-ca", out.getvalue())
             bootstrap(cluster)
             self.assertEqual(0, security.main(["status", "--context", "fixture"]))
         for _context, args, body in cluster.calls:
             if args[:1] != ["create"] and "jsonpath={.data." not in args[-1]:
                 self.assertIsNone(body)
+
+    def test_status_fails_until_the_node_certificate_names_the_service(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        old = ["DNS:opensearch-cluster-single"]
+        with patch.object(security, "kubectl", cluster), \
+                patch.object(security, "certificate_names", return_value=old), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, security.main(["status", "--context", "fixture"]))
+        missing = out.getvalue().split("; missing ", 1)[1]
+        self.assertIn("DNS:" + security.SERVICE, missing)
+        self.assertIn("run reissue", out.getvalue())
+
+    def test_certificate_names_reads_only_the_public_certificate(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        parsed = []
+        text = ("Certificate:\n    X509v3 extensions:\n        X509v3 Subject Alternative Name: \n"
+                "            DNS:a, DNS:b, IP Address:127.0.0.1\n        X509v3 Key Usage: critical\n")
+        names = security.certificate_names(cluster, "fixture", parse=lambda pem: parsed.append(pem) or text)
+        self.assertEqual(["DNS:a", "DNS:b", "IP Address:127.0.0.1"], names)
+        self.assertEqual([FAKE_CERTIFICATES["node.pem"]], parsed)
+        self.assertIsNone(security.certificate_names(Cluster(), "fixture", parse=lambda pem: text))
+
+    def test_real_certificates_name_every_client_address(self):
+        if security.shutil.which("openssl") is None:
+            self.skipTest("openssl is not installed")
+        certs = security.certificates()
+        cluster = Cluster()
+        cluster.secrets[(security.NAMESPACE, security.CERTIFICATES[0])] = {
+            key: base64.b64encode(value).decode() for key, value in certs.items()}
+        self.assertEqual(list(security.NODE_NAMES), security.certificate_names(cluster, "fixture"))
+        # The node certificate verifies against the CA for the Service name the clients use.
+        with tempfile.TemporaryDirectory() as temp:
+            for key, value in certs.items():
+                (Path(temp) / key).write_bytes(value)
+            done = subprocess.run(["openssl", "verify", "-CAfile", "root-ca.pem", "node.pem"], cwd=temp,
+                                  capture_output=True, text=True)
+            self.assertEqual(0, done.returncode, done.stderr)
 
     def test_requirements_names_what_is_missing_and_touches_no_cluster(self):
         self.assertEqual(["openssl", "helm"], security.requirements(which=lambda tool: None))
@@ -572,14 +800,27 @@ class ConsumerTests(unittest.TestCase):
 
     def test_the_jaeger_values_reference_the_bootstrapped_secret(self):
         jaeger = security.ACCOUNTS[0]
-        storage = yaml.safe_load((ROOT / "examples/otel-demo/jaeger-values.yaml").read_text())["storage"]["elasticsearch"]
-        self.assertEqual({"anonymous": False, "user": jaeger.user, "usePassword": True,
-                          "existingSecret": jaeger.secret, "existingSecretKey": "password"}, storage)
+        values = yaml.safe_load((ROOT / "examples/otel-demo/jaeger-values.yaml").read_text())
+        storage = values["storage"]["elasticsearch"]
+        namespace, secret, (key,) = security.CA_SECRET
+        ca_path = "/es-tls/" + key
+        # The index cleaner signs in over HTTPS and verifies the certificate against the bootstrapped CA.
+        self.assertEqual({"scheme": "https", "anonymous": False, "user": jaeger.user, "usePassword": True,
+                          "existingSecret": jaeger.secret, "existingSecretKey": "password",
+                          "tls": {"enabled": True, "secretName": secret, "mountPath": ca_path, "subPath": key,
+                                  "ca": ca_path}}, storage)
+        self.assertEqual(("jaeger", "jaeger"), (namespace, jaeger.namespace))
+        # Jaeger itself mounts the same CA where its configuration reads it.
+        self.assertEqual([{"name": secret, "secretName": secret, "mountPath": ca_path, "subPath": key, "readOnly": True}],
+                         values["allInOne"]["extraSecretMounts"])
         text = (ROOT / "examples/otel-demo/jaeger-config.yaml").read_text()
         backends = yaml.safe_load(text)["extensions"]["jaeger_storage"]["backends"]
         for name in ("some_storage", "another_storage"):
             self.assertEqual({"basic": {"username": "jaeger", "password": "${env:ES_PASSWORD}"}},
                              backends[name]["opensearch"]["auth"], name)
+            self.assertEqual({"ca_file": ca_path}, backends[name]["opensearch"]["tls"], name)
+            self.assertEqual([f"https://{security.SERVICE}:9200"], backends[name]["opensearch"]["server_urls"], name)
+        self.assertIn("DNS:" + security.SERVICE, security.NODE_NAMES)
         self.assertEqual(["${env:ES_PASSWORD}"], sorted(set(re.findall(r"password: *(\S+)", text))))
 
     def test_the_opensearch_values_mount_the_bootstrapped_secrets(self):
@@ -591,16 +832,34 @@ class ConsumerTests(unittest.TestCase):
         settings = yaml.safe_load(OPENSEARCH["config"]["opensearch.yml"])
         for setting, key in (("pemcert_filepath", "node.pem"), ("pemkey_filepath", "node-key.pem"),
                              ("pemtrustedcas_filepath", "root-ca.pem")):
-            self.assertEqual("certs/" + key, settings["plugins.security.ssl.transport." + setting])
+            for layer in ("transport", "http"):
+                self.assertEqual("certs/" + key, settings[f"plugins.security.ssl.{layer}.{setting}"])
             self.assertIn(key, security.CERTIFICATES[1])
+        # The REST port serves TLS, and the scripts in the Pod verify it with the mounted CA (#219).
+        self.assertIs(True, settings["plugins.security.ssl.http.enabled"])
+        self.assertEqual(mounts["opensearch-security-certs"] + "/root-ca.pem", security.CA_IN_POD)
+        self.assertEqual(security.CA_IN_POD, opensearch_reset.CA)
+        self.assertTrue(security.API.startswith("https://localhost:") and opensearch_reset.API == security.API)
         # The administrator's credentials are in no Pod.
         rendered = json.dumps([OPENSEARCH, DASHBOARDS])
         self.assertNotIn("opensearch-security-admin", rendered)
 
     def test_the_dashboards_values_use_the_bootstrapped_secrets(self):
         self.assertEqual({"secret": "opensearch-dashboards-account"}, DASHBOARDS["opensearchAccount"])
-        self.assertEqual(["opensearch-workspace-bootstrap-curl"], [v["secret"]["secretName"] for v in DASHBOARDS["extraVolumes"]])
+        self.assertEqual(["opensearch-workspace-bootstrap-curl", "opensearch-security-certs"],
+                         [v["secret"]["secretName"] for v in DASHBOARDS["extraVolumes"]])
         self.assertIn("curl -fs -K /etc/workspace-bootstrap/curlrc", DASHBOARDS["extraContainers"])
+        # Only the CA of the certificates Secret reaches the Dashboards Pod, never the node key.
+        ca_volume = DASHBOARDS["extraVolumes"][1]
+        self.assertEqual([{"key": "root-ca.pem", "path": "root-ca.pem"}], ca_volume["secret"]["items"])
+        mount, = [m for m in DASHBOARDS["extraVolumeMounts"] if m["name"] == ca_volume["name"]]
+        settings = yaml.safe_load(DASHBOARDS["config"]["opensearch_dashboards.yml"])
+        self.assertEqual([mount["mountPath"] + "/root-ca.pem"], settings["opensearch.ssl.certificateAuthorities"])
+        self.assertEqual("full", settings["opensearch.ssl.verificationMode"])
+        host = f"https://{security.STATEFULSET}:9200"
+        self.assertEqual([host], settings["opensearch.hosts"])
+        self.assertEqual(host, DASHBOARDS["opensearchHosts"])
+        self.assertIn("DNS:" + security.STATEFULSET, security.NODE_NAMES)
 
     def test_every_policy_user_has_an_account_and_every_account_a_mapping(self):
         mapped = {user for mapping in security.policy()["rolesmapping"].values() for user in mapping.get("users", [])}

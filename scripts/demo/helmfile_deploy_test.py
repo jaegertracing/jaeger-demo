@@ -398,9 +398,11 @@ class DriverTest(unittest.TestCase):
                           for namespace, name in (("opensearch", "opensearch-security-certs"),
                                                   ("opensearch", "opensearch-internal-users"),
                                                   ("opensearch", "opensearch-operator-curl"),
+                                                  ("jaeger", "opensearch-ca"),
                                                   ("opensearch", "opensearch-dashboards-account"),
                                                   ("opensearch", "opensearch-workspace-bootstrap-curl"),
-                                                  ("jaeger", "jaeger-opensearch-credentials"))], reads)
+                                                  ("jaeger", "jaeger-opensearch-credentials"),
+                                                  ("jaeger", "opensearch-ca"))], reads)
         self.assertNotIn("json", hd.KEY_NAMES)
         # The template tests each value for emptiness and prints key names only.
         self.assertEqual('go-template={{range $key, $value := .data}}{{if $value}}{{$key}}{{"\\n"}}{{end}}{{end}}', hd.KEY_NAMES)
@@ -419,6 +421,25 @@ class DriverTest(unittest.TestCase):
                             ValueError, f"Secret {namespace}/{name} is missing or has no value for the key {absent}:"):
                         self.reconcile(cluster)
                     self.assertEqual([], cluster.writes())
+
+    def test_an_opensearch_upgrade_alone_requires_the_jaeger_ca_copy(self):
+        # The engine serves TLS on the REST port; without its CA copy Jaeger could not follow it (#219).
+        self.assertEqual({"opensearch/opensearch": (("jaeger", "opensearch-ca", ("ca-cert.pem",)),)},
+                         hd.PREREQUISITE_SECRETS)
+        for found in ("", "other\n"):
+            reads = []
+
+            def run(args, capture=False, found=found):
+                reads.append(args[2:6])
+                namespace, name = args[2], args[5]
+                stdout = found if (namespace, name) == ("jaeger", "opensearch-ca") else "\n".join(
+                    dict((n, k) for n, k in hd.REQUIRED_SECRETS["opensearch/opensearch"])[name])
+                return subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+            with self.subTest(found=found), self.assertRaisesRegex(
+                    ValueError, "Secret jaeger/opensearch-ca is missing or has no value for the key ca-cert.pem"):
+                hd.required_secrets(run, [{"id": "opensearch/opensearch"}])
+            self.assertEqual(["jaeger", "get", "secret", "opensearch-ca"], reads[-1])
 
     def test_a_companion_install_reads_no_referenced_secret(self):
         cluster = Cluster(statuses={"default/demo-resources": None})

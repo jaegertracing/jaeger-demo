@@ -7,6 +7,14 @@ global:
 allInOne:
   enabled: true
   extraEnv: []
+  # The CA that verifies the OpenSearch REST certificate (tls.ca_file in
+  # jaeger-config.yaml), from the Secret opensearch_security.py bootstrap creates (#219).
+  extraSecretMounts:
+    - name: opensearch-ca
+      secretName: opensearch-ca
+      mountPath: /es-tls/ca-cert.pem
+      subPath: ca-cert.pem
+      readOnly: true
   resources:
     requests:
       memory: "1Gi"
@@ -35,11 +43,19 @@ allInOne:
 # jaeger_storage in opensearch-values.yaml.
 storage:
   elasticsearch:
+    scheme: https
     anonymous: false
     user: jaeger
     usePassword: true
     existingSecret: jaeger-opensearch-credentials
     existingSecretKey: password
+    # The index cleaner verifies the REST certificate against the same CA (#219).
+    tls:
+      enabled: true
+      secretName: opensearch-ca
+      mountPath: /es-tls/ca-cert.pem
+      subPath: ca-cert.pem
+      ca: /es-tls/ca-cert.pem
 
 # Enable HotROD demo application. Its image is set by each deploy path, not here:
 # HOTROD_IMAGE_TAG in deploy-all.sh, or helmfile/jaeger-images.yaml.gotmpl.

@@ -86,8 +86,8 @@ It is access the role already grants: no rule changes.
 | `helmfile apply` or `sync` with `--install=false --reset-values` (Helm's default `--server-side=auto`; a companion release adds `--server-side=true --force-conflicts`) | the `reconcile` callback of `release_phases.run` | both | list, get, create, update, delete | Writes the new revision, marks the previous one superseded, reads a revision by name to roll back on failure, and deletes revisions beyond `historyMax` (10) |
 | `helm install demo-resources` with `--server-side=true --wait=legacy --create-namespace=false` | `release_phases.install_args` | manual | list, create, update | Checks that the name is unused, writes revision 1 and records its status |
 
-Before its first write, an apply also reads six Secrets by name, five in
-`opensearch` and one in `jaeger`: `kubectl get secret <name> -n <namespace>` with
+Before its first write, an apply also reads seven Secrets by name, five in
+`opensearch` and two in `jaeger`: `kubectl get secret <name> -n <namespace>` with
 a template that prints the names of the keys that hold a value, and nothing else
 (`helmfile_deploy.required_secrets`, [OpenSearch credentials](releases.md#opensearch-credentials)).
 The module lists them as named `get` requests for both identities
@@ -509,7 +509,7 @@ one.
 | The scheduled identity's OCI API signing key | Environment `demo-scheduled`: the same six names | The scheduled deploy run |
 | The Slack webhook of the workflows | Repository secret `SLACK_WEBHOOK_URL` | `ci-deploy-demo.yml`, `ci-opensearch-reset.yml`, `ci-opensearch-volume-expand.yml`, `demo-run-observer.yml`, `demo-smoke.yml` |
 | The Slack webhook of Alertmanager | Secret `default/alertmanager-slack-webhook`, key `url`, created by an administrator ([OpenSearch disk alerts](../examples/otel-demo/README.md#opensearch-disk-alerts)) | The OpenSearch disk alerts |
-| The OpenSearch passwords of the internal users `jaeger`, `kibanaserver`, `workspace-bootstrap`, `demo-operator` and `security-admin`, their hashes and the transport certificates | Seven Secrets in `jaeger` and `opensearch`, created by an administrator with `scripts/demo/opensearch_security.py bootstrap` and replaced with `rotate` ([OpenSearch credentials](releases.md#opensearch-credentials), [replacing the credentials](releases.md#replacing-the-credentials)) | Jaeger and its index cleaner, the Dashboards server and its sidecar, the operator scripts, an administrator |
+| The OpenSearch passwords of the internal users `jaeger`, `kibanaserver`, `workspace-bootstrap`, `demo-operator` and `security-admin`, their hashes, the node certificates and the clients' copy of their CA | Eight Secrets in `jaeger` and `opensearch`, created by an administrator with `scripts/demo/opensearch_security.py bootstrap`; passwords are replaced with `rotate`, the certificates and the CA copy with `reissue` ([OpenSearch credentials](releases.md#opensearch-credentials), [replacing the credentials](releases.md#replacing-the-credentials), [reissuing the certificates](releases.md#reissuing-the-certificates)) | Jaeger and its index cleaner, the Dashboards server and its sidecar, the operator scripts, an administrator |
 
 The role bindings name each identity's OCI user, not its key. Replacing a key
 therefore changes nothing in the cluster, and `check` is not affected.

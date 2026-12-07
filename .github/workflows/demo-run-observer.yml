@@ -7,7 +7,9 @@ name: Demo run observer
 # failure from a step inside the job that failed. A run that ends before any
 # job reaches a runner executes no steps, so nothing reports it: a run
 # cancelled while it waits for environment approval, a pending run replaced in
-# its concurrency group, or a run that fails at startup. This workflow reports those runs and no others.
+# its concurrency group, or a run that fails at startup. A job whose action
+# image or job container could not be prepared reached a runner but cannot be
+# trusted to have posted either. This workflow reports those runs and no others.
 #
 # It checks out no code and receives only the observed run's metadata.
 on:
@@ -23,7 +25,7 @@ permissions: {}
 
 jobs:
   observe:
-    name: Report a run that ended before a job started
+    name: Report a run that could not report itself
     if: >-
       github.repository == 'jaegertracing/jaeger-demo' &&
       contains(fromJSON('["cancelled", "failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
@@ -36,7 +38,11 @@ jobs:
     # A job that reached a runner has steps. A job that was skipped, or was
     # cancelled while still pending, has none. started_at is set in both cases,
     # so it does not tell them apart. A run whose job did start reports itself,
-    # which is why this workflow stays silent for it. The maintenance workflows'
+    # which is why this workflow stays silent for it, unless a step that prepares
+    # an image for the job (IMAGE_STEPS: an action image pull or build, or the
+    # job containers) did not succeed. GitHub runs those before the job's own
+    # steps, and when one fails a later step that needs the image cannot run,
+    # although it may still be marked successful. The maintenance workflows'
     # main-branch guard is not counted: it runs before the writer waits for
     # approval and has no notification, so a rejected or cancelled writer leaves
     # only the guard with steps. If the lookup fails, times out or returns
@@ -49,11 +55,14 @@ jobs:
         RUN_ID: ${{ github.event.workflow_run.id }}
         RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         GUARD_JOB: Require protected main branch
+        IMAGE_STEPS: '^(Pull |Build container for action use: |Initialize containers$)'
       run: |
         jobs="${RUNNER_TEMP:-/tmp}/observed-jobs.json"
         notify=true
         count='if (.jobs | type) == "array" and all(.jobs[]; type == "object" and ((.steps // []) | type) == "array")
-          then [.jobs[] | select(.name != env.GUARD_JOB and ((.steps // []) | length > 0))] | length
+          then [.jobs[] | select(.name != env.GUARD_JOB and ((.steps // []) | length > 0)
+                  and all((.steps // [])[]; (.name | test(env.IMAGE_STEPS) | not)
+                                            or .conclusion == "success" or .conclusion == "skipped"))] | length
           else error("unexpected job list") end'
         if timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" > "$jobs" &&
            started=$(jq "$count" "$jobs") &&
@@ -61,26 +70,22 @@ jobs:
           if [ "$started" -gt 0 ]; then
             notify=false
           fi
-          echo "Jobs of run $RUN_ID attempt $RUN_ATTEMPT that reached a runner: $started"
+          echo "Jobs of run $RUN_ID attempt $RUN_ATTEMPT that reached a runner with their images: $started"
         else
           echo "::warning::Could not read the jobs of run $RUN_ID; reporting it anyway"
         fi
         printf 'notify=%s\n' "$notify" >> "$GITHUB_OUTPUT"
 
     # SLACK_WEBHOOK_URL is the only secret used. It is a repository-level
-    # secret, and this job has no environment. MSG_MINIMAL drops the fields
-    # that would describe this observer run and not the observed one.
-    - name: Send Slack notification for a run that never started
+    # secret, and this job has no environment. The message names the observed
+    # run, not this one.
+    - name: Send Slack notification for a run that could not report itself
       if: ${{ !cancelled() && steps.observed.outputs.notify != 'false' }}
-      uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
       env:
         SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
-        SLACK_CHANNEL: '#jaeger-operations'
         SLACK_COLOR: danger
-        SLACK_USERNAME: 'Jaeger CI Bot'
         SLACK_ICON_EMOJI: ':warning:'
-        SLACK_TITLE: '🚨 Jaeger Demo Run Ended Before Any Job Started'
-        MSG_MINIMAL: 'true'
+        SLACK_TITLE: '🚨 Jaeger Demo Run Could Not Report Itself'
         SLACK_MESSAGE: |
           *Repository:* ${{ github.repository }}
           *Workflow:* ${{ github.event.workflow_run.name }}
@@ -88,7 +93,21 @@ jobs:
           *Status:* ${{ github.event.workflow_run.conclusion }}
           *Trigger:* ${{ github.event.workflow_run.event }}
           *Actor:* ${{ github.event.workflow_run.actor.login }}
-          No job of this run reached a runner, so the run could not report itself.
+          No job of this run reached a runner with its images ready, so the run could not report itself.
 
           <${{ github.event.workflow_run.html_url }}|🔗 View Run>
-        SLACK_FOOTER: 'Jaeger CI/CD Pipeline'
+      run: |
+        # curl and jq are on the runner, so nothing has to be pulled before the
+        # post. The webhook URL reaches curl on standard input, not as an
+        # argument. A retry after a lost reply can post twice; that is
+        # preferred over posting nothing.
+        : "${SLACK_WEBHOOK:?the SLACK_WEBHOOK_URL secret is empty}"
+        payload="${RUNNER_TEMP:-/tmp}/slack-payload.json"
+        jq -n --arg title "$SLACK_TITLE" --arg text "$SLACK_MESSAGE" \
+          --arg color "$SLACK_COLOR" --arg icon "$SLACK_ICON_EMOJI" \
+          '{channel: "#jaeger-operations", username: "Jaeger CI Bot", icon_emoji: $icon,
+            attachments: [{fallback: $title, color: $color, title: $title, text: $text,
+                           footer: "Jaeger CI/CD Pipeline", mrkdwn_in: ["text"]}]}' > "$payload"
+        printf 'url = "%s"\n' "$SLACK_WEBHOOK" |
+          curl --config - --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
+            --header 'Content-Type: application/json' --data-binary "@$payload" --output /dev/null

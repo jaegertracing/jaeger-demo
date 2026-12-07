@@ -104,12 +104,9 @@ jobs:
     - name: Send detailed Slack notification on failure
       timeout-minutes: 2
       if: failure() || cancelled()
-      uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
       env:
         SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
-        SLACK_CHANNEL: '#jaeger-operations'
         SLACK_COLOR: danger
-        SLACK_USERNAME: 'Jaeger CI Bot'
         SLACK_ICON_EMOJI: ':warning:'
         SLACK_TITLE: '🚨 OpenSearch Volume Expansion Failed'
         SLACK_MESSAGE: |
@@ -119,6 +116,21 @@ jobs:
           *Status:* ${{ job.status }}
           *Trigger:* ${{ github.event_name }}
           *Actor:* ${{ github.actor }}
+          *Commit:* ${{ github.sha }}
 
           <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|🔗 View Failed Run>
-        SLACK_FOOTER: 'Jaeger CI/CD Pipeline'
+      run: |
+        # curl and jq are on the runner, so nothing has to be pulled before the
+        # post. The webhook URL reaches curl on standard input, not as an
+        # argument. A retry after a lost reply can post twice; that is
+        # preferred over posting nothing.
+        : "${SLACK_WEBHOOK:?the SLACK_WEBHOOK_URL secret is empty}"
+        payload="${RUNNER_TEMP:-/tmp}/slack-payload.json"
+        jq -n --arg title "$SLACK_TITLE" --arg text "$SLACK_MESSAGE" \
+          --arg color "$SLACK_COLOR" --arg icon "$SLACK_ICON_EMOJI" \
+          '{channel: "#jaeger-operations", username: "Jaeger CI Bot", icon_emoji: $icon,
+            attachments: [{fallback: $title, color: $color, title: $title, text: $text,
+                           footer: "Jaeger CI/CD Pipeline", mrkdwn_in: ["text"]}]}' > "$payload"
+        printf 'url = "%s"\n' "$SLACK_WEBHOOK" |
+          curl --config - --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
+            --header 'Content-Type: application/json' --data-binary "@$payload" --output /dev/null

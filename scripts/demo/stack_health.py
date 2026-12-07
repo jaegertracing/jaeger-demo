@@ -98,21 +98,22 @@ def anonymous_refusal(error):
             and "User [name=opendistro_security_anonymous," in message)
 
 
-def ingress_refusal(error):
-    """Whether a 403 came from the ingress on the Dashboards host, not from Dashboards or OpenSearch.
+def ingress_refusal(error, probe):
+    """Whether ingress-nginx itself refused the probe with 403.
 
-    Dashboards answers every error, OpenSearch's refusals included, as a JSON object with a
-    statusCode; the ingress answers with its own page.
+    The answer must be for the probe's own URL: urllib follows a redirect and turns a POST into
+    a GET, so a 403 for another URL says nothing about the route. Dashboards answers every error,
+    OpenSearch's refusals included, as JSON; only ingress-nginx's own 403 page is accepted, and a
+    body that cannot be read or is anything else fails the check.
     """
-    answered = urllib.parse.urlsplit(error.url or "")
-    expected = urllib.parse.urlsplit(DASHBOARDS)
-    if error.code != 403 or (answered.scheme, answered.netloc) != (expected.scheme, expected.netloc):
+    if error.code != 403 or error.url != probe:
         return False
     try:
-        body = json.loads(error.read(65536))
-    except (ValueError, AttributeError, OSError):
-        return True
-    return not (isinstance(body, dict) and "statusCode" in body)
+        body = error.read(65536)
+    except (AttributeError, OSError, ValueError):
+        return False
+    return (isinstance(body, bytes) and b"<title>403 Forbidden</title>" in body
+            and b"<center>nginx</center>" in body)
 
 
 def fetch(url, *, timeout=15, post=None):
@@ -245,7 +246,7 @@ def check(stack, read=fetch, *, tracking=None, since=None):
             try:
                 read(probe, post=USAGE_PROBE_BODY)
             except urllib.error.HTTPError as error:
-                refused = ingress_refusal(error)
+                refused = ingress_refusal(error, probe)
             if not refused:
                 raise ValueError(f"The ingress did not refuse {urllib.parse.urlsplit(probe).path}")
     catalog = json.loads(read(base + "/api/v3/services"))

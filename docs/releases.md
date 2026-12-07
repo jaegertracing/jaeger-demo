@@ -778,7 +778,18 @@ REST port is refused.
   `stack_health.py --stack otel` probes both forms
   ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). Its probes
   send a body Dashboards rejects, so a probe that reaches an open route stores
-  nothing. Browsers that still report usage get the same 403.
+  nothing. Browsers that still report usage get the same 403. Like every
+  companion object it carries `helm.sh/resource-policy: keep`, so reverting the
+  change and deploying again leaves it in place, still refusing the route and
+  still making every path of the host a regular expression. To remove it, delete
+  it by name after the revert is deployed, then check that `/` and
+  `/w/observability/app/explore` load and that the route answers Dashboards
+  again:
+
+  <!-- not-rehearsed: removes the refusal from production, only after a reviewed revert -->
+  ```bash
+  kubectl --namespace opensearch delete ingress opensearch-demo-refused-routes
+  ```
 
 ### Enabling the security plugin
 

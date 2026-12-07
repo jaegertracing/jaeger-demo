@@ -52,7 +52,7 @@ class HandoverTests(unittest.TestCase):
     @patch("handover.read")
     def test_checks_both_release_states_and_exact_existing_object_sets(self, read):
         read.side_effect = self.response
-        for stack, namespace, count in (("oci", "default", 15), ("otel", "jaeger", 19)):
+        for stack, namespace, count in (("oci", "default", 15), ("otel", "jaeger", 20)):
             with self.subTest(stack=stack):
                 read.reset_mock()
                 handover.preflight(self.env, stack, "upgrade", "jaeger")
@@ -67,7 +67,9 @@ class HandoverTests(unittest.TestCase):
                                  [call for call in calls if handover.STATE in call])
                 self.assertIn(["kubectl", "-n", namespace, "get", "deployment", "trace-generator", "-o", "name"], objects)
                 if stack == "otel":
-                    for ns, name in (("opensearch", "opensearch-demo-ingress"), ("otel-demo", "otel-demo-ingress")):
+                    for ns, name in (("opensearch", "opensearch-demo-ingress"),
+                                     ("opensearch", "opensearch-demo-refused-routes"),
+                                     ("otel-demo", "otel-demo-ingress")):
                         self.assertIn(["kubectl", "-n", ns, "get", "ingress", name, "-o", "name"], objects)
 
     @patch("handover.read")

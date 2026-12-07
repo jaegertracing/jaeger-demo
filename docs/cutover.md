@@ -1087,7 +1087,7 @@ bash -euo pipefail <<'EOF'
 : "${RECORD:?}" "${KUBECONFIG:?}" "${CONTEXT:?}"
 bash scripts/demo/apply-manager-patches.sh "$RECORD/managers.json" "$KUBECONFIG" "$CONTEXT"
 python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
-  | jq -e 'length == 12 and all(.[]; .patch == [])'
+  | jq -e 'length == 13 and all(.[]; .patch == [])'
 EOF
 ```
 
@@ -1487,6 +1487,25 @@ running writers finish. Repeat the steps for each namespace to de-adopt, with
    bash scripts/demo/apply-ownership-patches.sh "$RECORD/de-adoption-$ns.json" "$KUBECONFIG" "$CONTEXT"
    python3 scripts/demo/companion_ownership.py --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
      --namespace "$ns" --de-adopt "$RECORD/adopted.json" | jq -e 'length > 0 and all(.[]; .patch == [])'
+   EOF
+   ```
+
+   In production, Helm created `opensearch/opensearch-demo-refused-routes` after
+   the adoption ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)),
+   so `adopted.json` does not name it and step 2 leaves its Helm metadata. Keep
+   the object, which refuses the Dashboards usage-counter route, and remove that
+   metadata so that the scripts path owns it. Where the record names it, as when
+   the scripts created it, step 2 has already done so:
+
+   <!-- not-rehearsed: the rehearsal's scripts create this Ingress, so its adoption record names it -->
+   ```bash
+   bash -euo pipefail <<'EOF'
+   : "${RECORD:?}" "${KUBECONFIG:?}" "${ns:?}"
+   name=opensearch-demo-refused-routes
+   if [ "$ns" = opensearch ] && ! jq -e --arg name "$name" 'any(.[]; .name == $name)' "$RECORD/adopted.json" >/dev/null; then
+     kubectl --namespace opensearch label ingress "$name" app.kubernetes.io/managed-by-
+     kubectl --namespace opensearch annotate ingress "$name" meta.helm.sh/release-name- meta.helm.sh/release-namespace-
+   fi
    EOF
    ```
 

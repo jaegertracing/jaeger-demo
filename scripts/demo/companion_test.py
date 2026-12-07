@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -249,6 +250,62 @@ class CompanionTest(unittest.TestCase):
                         [{"op": "add", "path": "/metadata/finalizers", "value": []}]):
             with self.subTest(record=foreign), self.assertRaisesRegex(ValueError, "Unexpected recorded"):
                 release(recorded[:2] + foreign)
+
+    def test_the_rendered_refusal_ingress_denies_every_client_both_route_forms(self):
+        # #220: losing the deny list, the regex switch or a path would reopen the usage-counter
+        # route, and the probes in stack_health.py would only notice after a deployment.
+        result = self.render("opensearch", source_values()["companions"]["opensearch"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = {obj["metadata"]["name"]: obj for obj in yaml.safe_load_all(result.stdout)}
+        refusal, served = rendered["opensearch-demo-refused-routes"], rendered["opensearch-demo-ingress"]
+        self.assertEqual({"nginx.ingress.kubernetes.io/use-regex": "true",
+                          "nginx.ingress.kubernetes.io/denylist-source-range": "0.0.0.0/0,::/0",
+                          "helm.sh/resource-policy": "keep"}, refusal["metadata"]["annotations"])
+        self.assertEqual("nginx", refusal["spec"]["ingressClassName"])
+        rule, = refusal["spec"]["rules"]
+        self.assertEqual(served["spec"]["rules"][0]["host"], rule["host"])
+        self.assertEqual([("/api/ui_metric", "ImplementationSpecific"), ("/w/[^/]+/api/ui_metric", "ImplementationSpecific")],
+                         [(path["path"], path["pathType"]) for path in rule["http"]["paths"]])
+        self.assertEqual(served["spec"]["tls"], refusal["spec"]["tls"])
+        # The certificate is requested by the served Ingress only; this one has no issuer annotation.
+        self.assertFalse([key for key in refusal["metadata"]["annotations"] if key.startswith("cert-manager.io/")])
+        # The ingress matches the regular expressions case-insensitively, anchored at the start.
+        for path in ("/api/ui_metric/report", "/w/observability/api/ui_metric/report", "/w/x/api/ui_metric",
+                     "/API/UI_METRIC/report"):
+            with self.subTest(path=path):
+                self.assertTrue(any(re.match(p["path"], path, re.IGNORECASE) for p in rule["http"]["paths"]))
+        for path in ("/", "/app/home", "/w/observability/app/explore", "/api/status",
+                     "/w/observability/api/saved_objects/x", "/api/saved_objects/index-pattern/x"):
+            with self.subTest(path=path):
+                self.assertFalse(any(re.match(p["path"], path, re.IGNORECASE) for p in rule["http"]["paths"]))
+
+    def test_de_adoption_reads_only_the_recorded_objects_when_helm_created_one(self):
+        # Production's adoption record names the twelve adopted objects; Helm created the
+        # refusal Ingress later (#220), and de-adoption leaves it to the runbook's own step.
+        seen = []
+        def read(cmd, **kwargs):
+            ns, kind, name = cmd[cmd.index("--namespace")+1], cmd[-3], cmd[-2]
+            seen.append((ns, kind, name))
+            meta = {"namespace": ns, "name": name, "uid": "known-uid", "resourceVersion": "9"}
+            obj = {"apiVersion": ownership.API[kind], "kind": kind, "metadata": meta}
+            self.apply_patch(obj, ownership.ownership_patch(ns, kind, name, deepcopy(obj)))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(obj))
+        allowlist = yaml.safe_load(ownership.ALLOWLIST.read_text())
+        recorded = [{"namespace": ns, "kind": kind, "name": name,
+                     "patch": ownership.ownership_patch(ns, kind, name, {
+                         "apiVersion": ownership.API[kind], "kind": kind,
+                         "metadata": {"namespace": ns, "name": name, "uid": "known-uid", "resourceVersion": "9"}})}
+                    for ns, kinds in allowlist.items() for kind, names in kinds.items() for name in names
+                    if name != "opensearch-demo-refused-routes"]
+        self.assertEqual(12, len(recorded))
+        with tempfile.TemporaryDirectory() as temp, patch.object(ownership.subprocess, "run", side_effect=read):
+            record = Path(temp) / "adopted.json"
+            record.write_text(json.dumps(recorded))
+            release = ownership.release_plan("fixture", "fixture", record)
+        self.assertEqual(12, len(release))
+        self.assertNotIn(("opensearch", "Ingress", "opensearch-demo-refused-routes"), seen)
+        runbook = (ROOT / "docs/cutover.md").read_text()
+        self.assertIn("meta.helm.sh/release-name- meta.helm.sh/release-namespace-", runbook)
 
     def test_de_adoption_plan_uses_named_reads_within_the_allowlist(self):
         def live(ns, kind, name, owned):

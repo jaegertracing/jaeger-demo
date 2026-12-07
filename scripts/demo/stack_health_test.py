@@ -60,6 +60,15 @@ def ingress_refused(url, code=403, body=INGRESS_PAGE):
     return urllib.error.HTTPError(url, code, "Forbidden", None, io.BytesIO(body))
 
 
+class Unreadable(urllib.error.HTTPError):
+    """A 403 whose body times out while it is read."""
+    def __init__(self, url):
+        super().__init__(url, 403, "Forbidden", None, io.BytesIO(INGRESS_PAGE))
+
+    def read(self, *args):
+        raise TimeoutError("timed out")
+
+
 def public_stack(stack, spans, metrics, functional=DISPATCHED):
     """A read() for one stack: spans are the service's (time, kind) pairs, metrics answers the SPM
     queries, and functional is the body of the stack's functional request or the error it raises."""
@@ -447,15 +456,21 @@ class StackHealthTests(unittest.TestCase):
                                    ("dashboards 403", ingress_refused(target, body=dashboards_error)),
                                    ("opensearch 403", refused_write(url=target)),
                                    ("another host", ingress_refused("https://login.example.org/denied")),
-                                   ("plain http", ingress_refused(target.replace("https:", "http:")))):
+                                   ("plain http", ingress_refused(target.replace("https:", "http:"))),
+                                   # urllib followed a redirect and sent a GET elsewhere on the host.
+                                   ("redirected", ingress_refused(stack_health.DASHBOARDS + "/app/login")),
+                                   ("empty", ingress_refused(target, body=b"")),
+                                   ("a list", ingress_refused(target, body=b"[]")),
+                                   ("truncated JSON", ingress_refused(target, body=b'{"statusCode":4')),
+                                   ("other page", ingress_refused(target, body=b"<html>Forbidden</html>")),
+                                   ("unreadable", Unreadable(target))):
                 with self.subTest(target=target, case=label), \
                         self.assertRaisesRegex(ValueError, "The ingress did not refuse " + re.escape(urlsplit(target).path)):
                     stack_health.check("otel", answering(target, outcome))
-            # The ingress page, an empty body or any other non-JSON body is the ingress refusing it.
-            for label, body in (("nginx page", INGRESS_PAGE), ("empty", b""), ("a list", b"[]")):
-                with self.subTest(target=target, refused=label):
-                    self.assertTrue(stack_health.check("otel", answering(target, ingress_refused(target, body=body)))
-                                    ["uiTrackingMatched"])
+            # Only ingress-nginx's own 403 page for the probe's URL is the ingress refusing it.
+            with self.subTest(target=target, refused="nginx page"):
+                self.assertTrue(stack_health.check("otel", answering(target, ingress_refused(target)))
+                                ["uiTrackingMatched"])
 
     def test_reads_keep_the_session_cookie_and_a_write_carries_the_dashboards_headers(self):
         sent = []

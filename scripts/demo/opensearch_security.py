@@ -350,26 +350,53 @@ def reissue(context, run=kubectl, make_certificates=certificates):
 
 
 def reissue_locked(context, run, certs):
-    """The reissue itself. What a failed second write puts back is read here, after the lock was taken."""
+    """The reissue itself. What a failed write puts back is read here, after the lock was taken.
+
+    A write whose response is lost may still have been committed, so after any failed write the
+    outcome is read back from the cluster rather than assumed.
+    """
     pair = (NAMESPACE, CERTIFICATES[0])
     original = {key: read_key(run, context, NAMESPACE, CERTIFICATES[0], key) for key in CERTIFICATES[1]}
     copy_verb = "replace" if key_names(run, context, *CA_SECRET[:2]) is not None else "create"
+    new_ca = certs["root-ca.pem"]
+    unconfirmed = ("; their state could not be read back. Run status, and reissue again if the names or the CA "
+                   "copy do not match, before anything restarts")
+
+    def live(namespace, name, key):
+        """One key as the cluster holds it now, or None when it cannot be read."""
+        try:
+            return read_key(run, context, namespace, name, key)
+        except Refused:
+            return None
+
     try:
         run(context, ["replace", "-f", "-"], json.dumps(manifest(*pair, certs)))
     except Refused:
-        raise Refused(f"Secret {pair[0]}/{pair[1]} could not be replaced; nothing was changed") from None
+        now = live(*pair, "root-ca.pem")
+        if now == original["root-ca.pem"]:
+            raise Refused(f"Secret {pair[0]}/{pair[1]} could not be replaced; nothing was changed") from None
+        if now != new_ca:
+            raise Refused(f"Secret {pair[0]}/{pair[1]} could not be replaced" + unconfirmed) from None
+        # The replacement was committed although its response was lost: go on to the copy.
     try:
-        run(context, [copy_verb, "-f", "-"],
-            json.dumps(manifest(*CA_SECRET[:2], {CA_SECRET[2][0]: certs["root-ca.pem"]})))
+        run(context, [copy_verb, "-f", "-"], json.dumps(manifest(*CA_SECRET[:2], {CA_SECRET[2][0]: new_ca})))
     except Refused:
-        try:
-            run(context, ["replace", "-f", "-"], json.dumps(manifest(*pair, original)))
-        except Refused:
-            raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written, and the previous certificates were "
-                          f"NOT restored in {pair[0]}/{pair[1]}, which holds a CA the clients' copy does not match. "
-                          "Run reissue again before anything restarts") from None
-        raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written; the previous certificates were "
-                      f"restored in {pair[0]}/{pair[1]}") from None
+        copy = live(*CA_SECRET[:2], CA_SECRET[2][0])
+        if copy is None:
+            raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written" + unconfirmed) from None
+        if copy != new_ca:
+            # The copy still holds the old CA (or none): put the old certificates back and check them.
+            try:
+                run(context, ["replace", "-f", "-"], json.dumps(manifest(*pair, original)))
+            except Refused:
+                pass
+            if live(*pair, "root-ca.pem") != original["root-ca.pem"]:
+                raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written, and the previous certificates "
+                              f"were NOT restored in {pair[0]}/{pair[1]}, which holds a CA the clients' copy does not "
+                              "match. Run reissue again before anything restarts") from None
+            raise Refused(f"Secret {CA_SECRET[0]}/{CA_SECRET[1]} could not be written; the previous certificates were "
+                          f"restored in {pair[0]}/{pair[1]}") from None
+        # The copy was committed although its response was lost.
     return {pair: "replaced", CA_SECRET[:2]: "replaced" if copy_verb == "replace" else "created"}
 
 

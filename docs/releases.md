@@ -880,9 +880,11 @@ python3 scripts/demo/opensearch_security.py reissue --context <kubeconfig-contex
 
 It replaces `opensearch/opensearch-security-certs` and `jaeger/opensearch-ca`
 and prints no key. It holds the same lock as `rotate` and `bootstrap`, so only one
-of them runs at a time. If the CA copy cannot be written it puts the previous certificates
-back; if that fails too it says so, and the pair must be reissued again before
-anything restarts. `status` fails while the copy holds another CA than the
+of them runs at a time. After a failed write it reads both Secrets back rather than trusting
+the error, since a write can be committed although its response is lost. If the
+CA copy was not written it puts the previous certificates back; if that fails
+too, or the state cannot be read, it says so, and the pair must be checked with
+`status` and reissued again before anything restarts. `status` fails while the copy holds another CA than the
 certificates.
 
 The engine and Jaeger read the certificates only at start, but the OpenSearch

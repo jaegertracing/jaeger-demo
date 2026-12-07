@@ -46,6 +46,8 @@ class Cluster:
         self.replace_budget, self.locks = {}, set()
         # A namespace that is absent or terminating refuses every create.
         self.namespace_gone = False
+        # Secrets whose replacement is committed but whose kubectl call still fails.
+        self.lost_responses = set()
 
     def __call__(self, context, args, body=None):
         self.calls.append((context, list(args), body))
@@ -64,6 +66,8 @@ class Cluster:
             if key in self.replace_budget:
                 self.replace_budget[key] -= 1
             self.secrets[key] = obj["data"]
+            if key in self.lost_responses:
+                raise security.Refused("kubectl replace failed")  # committed, but the response was lost
             return ""
         if "configmap" in args:
             name = args[args.index("configmap") + 1]
@@ -606,6 +610,37 @@ class ReissueTests(unittest.TestCase):
             self.reissue(cluster)
         self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
         self.assertEqual("fixture-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+
+    def test_a_committed_write_whose_response_is_lost_is_read_back_not_assumed(self):
+        for lost in (CERTIFICATES, CA_COPY):
+            cluster = self.issued()
+            cluster.lost_responses.add(lost)
+            with self.subTest(lost=lost):
+                # Both writes were committed, so the reissue completed and the pair matches.
+                self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "replaced"}, self.reissue(cluster))
+                self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
+                self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+                self.assertEqual(set(), cluster.locks)
+
+    def test_a_restoration_is_checked_by_reading_it_back(self):
+        # The restoring replace reports a failure but was committed: the old pair is back, and said so.
+        cluster = self.issued()
+        before = dict(cluster.secrets)
+        cluster.unreplaceable.add(CA_COPY)
+        writes = []
+        original = cluster.__call__
+
+        def call(context, args, body=None):
+            if args[:1] == ["replace"] and json.loads(body)["metadata"]["name"] == CERTIFICATES[1]:
+                writes.append(body)
+                if len(writes) == 2:
+                    original(context, args, body)
+                    raise security.Refused("kubectl replace failed")
+            return original(context, args, body)
+
+        with self.assertRaisesRegex(security.Refused, "the previous certificates were restored"):
+            security.reissue("fixture", run=call, make_certificates=lambda: NEW_CERTIFICATES)
+        self.assertEqual(before, cluster.secrets)
 
     def test_a_failed_first_write_changes_nothing(self):
         cluster = self.issued()

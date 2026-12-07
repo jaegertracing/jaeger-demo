@@ -42,7 +42,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - `docs/MIGRATION.md` records the evidence for TLS on the OpenSearch REST port
   and ends the execution contract's exception for the OpenSearch clients'
   passwords on plain HTTP
-  (refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+  ([#249](https://github.com/jaegertracing/jaeger-demo/pull/249),
+  refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 
 ### Removed
 

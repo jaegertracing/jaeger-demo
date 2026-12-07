@@ -1023,6 +1023,90 @@ record. The human verification of this result is the phase 6 exit; record it in
 [MIGRATION.md](MIGRATION.md). Keep the schedule paused until the `mode: digest`
 change of phase 7.
 
+### Drop the client-side apply manager
+
+The scripts created the twelve companion objects with `kubectl apply`, so the field
+manager `kubectl-client-side-apply` owns the fields that apply set. Helm stores the
+companion releases with server-side apply, which removes a field a manifest stops
+setting only when no other manager owns it. While that manager remains, a field a
+companion manifest drops stays on the live object, and the run still succeeds
+([#228](https://github.com/jaegertracing/jaeger-demo/issues/228)). This one-time
+step drops that manager's entry from `metadata.managedFields` of each object and,
+in the same patch, removes every field that only it owns: such a field is in no
+rendered manifest. The other managers stay, Helm's and the other `kubectl` ones
+(the ownership patches and earlier rollout restarts). The `kubectl` apply
+annotation `kubectl.kubernetes.io/last-applied-configuration` is one of those
+fields and is removed; a later `kubectl apply` of the scripts engine treats the
+object as never applied by it and merges. No object is deleted or recreated, and
+no pod template changes, so nothing restarts.
+
+A field only that manager owns outside a ConfigMap's data, the labels and the
+annotations, typically a Deployment setting the server filled in with its default
+such as `spec.progressDeadlineSeconds`, keeps its value: only its ownership goes,
+and the plan lists it under `unowned` for review. A value there that the reviewed
+render sets, down to one in a keyed list such as a container's environment
+variable, or an atomic list such as an Ingress's rules, stops the plan instead:
+Helm owns what it renders unless a client-side update took the field, and the
+value that update wrote would stay, with no owner, until Helm applies again. A
+map or list element itself is only structure and is listed; each value in it is
+checked on its own. A data key, label or annotation
+is removed only if the reviewed companion render does not set it, and only on an
+object Helm has already applied that still carries the `demo-resources` ownership
+labels and annotations of its namespace, with `helm.sh/resource-policy: keep`.
+De-adoption removes that metadata but leaves Helm's old entry in
+`managedFields`, so the entry alone does not count. Otherwise the planner stops
+for review.
+
+Run it from the operator shell of [Helmfile adoption](#helmfile-adoption), with no
+deployment run queued or in progress. The planner reads all twelve objects by name
+with their managed fields, as the deployer:
+
+<!-- not-rehearsed: the helmfile-deploy rehearsal runs the same planner and script as the deployer -->
+```bash
+bash -euo pipefail <<'EOF'
+: "${RECORD:?}" "${KUBECONFIG:?}" "${CONTEXT:?}"
+python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
+  > "$RECORD/managers.json"
+jq -r '.[] | "\(.namespace)/\(.kind)/\(.name): " +
+  (if (.patch | length) == 0 then "no change" else ([.patch[] | select(.op == "remove") | .path] |
+    if length == 0 then "manager only" else "remove " + join(", ") end) end) +
+  (if (.unowned | length) > 0 then "; unowned " + (.unowned | join(", ")) else "" end)' \
+  "$RECORD/managers.json"
+EOF
+```
+
+Review the removals: each names a field that no manifest sets. Record each object's
+UID and `spec` (a Service's holds its addresses) and the generator ReplicaSets
+before you apply.
+Then apply the plan, which needs only `patch` on the named objects, and plan again;
+the second plan must hold only empty patches:
+
+<!-- not-rehearsed: the helmfile-deploy rehearsal runs the same planner and script as the deployer -->
+```bash
+bash -euo pipefail <<'EOF'
+: "${RECORD:?}" "${KUBECONFIG:?}" "${CONTEXT:?}"
+bash scripts/demo/apply-manager-patches.sh "$RECORD/managers.json" "$KUBECONFIG" "$CONTEXT"
+python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
+  | jq -e 'length == 12 and all(.[]; .patch == [])'
+EOF
+```
+
+The script copies the plan to a private temporary file once and validates,
+verifies and applies only that copy, so a plan file changed after verification
+never reaches the cluster. Before its first write it has the planner plan again
+from each live object and refuses the copy unless it holds exactly those patches: one plan, only
+allowlisted objects and each once, a replacement that keeps every manager but
+`kubectl-client-side-apply`, and removals only of what the render does not set. A
+plan made before another write therefore fails without a change; plan again and
+apply the new plan. Each patch also tests the UID and resource version it was
+planned for. Afterwards the
+UIDs, specs and ReplicaSets must be as recorded, and the next digest-mode apply must
+report the four `demo-resources` releases unchanged. A Deployment whose
+`kubectl.kubernetes.io/last-applied-configuration` annotation is removed gets a
+new `metadata.generation`, because Kubernetes counts annotation changes of a
+Deployment as well as spec changes; its pod template stays the same, so no new
+ReplicaSet and no Pod restart follows.
+
 ### Recover a failed release
 
 A release is `failed` when its last Helm transaction failed: the record's `error`

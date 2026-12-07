@@ -39,6 +39,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#248](https://github.com/jaegertracing/jaeger-demo/pull/248),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
+- `docs/MIGRATION.md` records the evidence for TLS on the OpenSearch REST port
+  and ends the execution contract's exception for the OpenSearch clients'
+  passwords on plain HTTP
+  ([#249](https://github.com/jaegertracing/jaeger-demo/pull/249),
+  refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 ### Removed
 
 - The component fingerprint reconciler. Neither engine fingerprints component

@@ -37,6 +37,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import companion_managers  # noqa: E402
+import companion_ownership  # noqa: E402
 import companion_values  # noqa: E402
 import deploy  # noqa: E402
 import deployer_access  # noqa: E402
@@ -768,9 +769,10 @@ def exercise(cfg, context):
 
     def identities():
         # A Deployment's generation also counts annotation changes (the apps API strategy compares
-        # spec and annotations), and the cleanup removes last-applied-configuration. Its pod
-        # template does not change, which the unchanged ReplicaSets below show.
-        return {key: (obj["metadata"]["uid"], None if key[1] == "Deployment" else obj["metadata"].get("generation"))
+        # spec and annotations), and the cleanup removes last-applied-configuration. So compare its
+        # spec instead: with each Service's spec (its addresses) and Ingress's, it must not change.
+        return {key: (obj["metadata"]["uid"], None if key[1] == "Deployment" else obj["metadata"].get("generation"),
+                      obj.get("spec"))
                 for key in companions() for obj in [live_object(*key)]}
 
     def managers_of(ns, kind, name):
@@ -780,13 +782,28 @@ def exercise(cfg, context):
         applied = helmfile_deploy.helmfile_command(root, row, release_phases.METHODS["deployed"], values, values)
         subprocess.run([str(arg) for arg in applied], cwd=root, check=True, stdout=subprocess.DEVNULL)
 
+    def adopted(meta):
+        labels, annotations = meta.get("labels") or {}, meta.get("annotations") or {}
+        return (labels.get("app.kubernetes.io/managed-by"), annotations.get("meta.helm.sh/release-name"),
+                annotations.get("meta.helm.sh/release-namespace"), annotations.get("helm.sh/resource-policy")) == (
+            "Helm", release_phases.COMPANION, "default", "keep")
+
     script_map = live_object("default", "ConfigMap", "trace-script")
     seed = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "trace-script", "namespace": "default"},
             "data": dict(script_map["data"], **{"requirements.txt": "requests\n"})}
     subprocess.run(ctl + ["-n", "default", "apply", "-f", "-"], input=json.dumps(seed).encode(), check=True,
                    stdout=subprocess.DEVNULL)
+    # The fixture's first apply recorded the ownership metadata as last applied, so that seed removed
+    # it; production's scripts never applied it. Adopt the object again as production did, with the
+    # ownership patch, before Helm's next apply.
+    ownership = companion_ownership.ownership_patch("default", "ConfigMap", "trace-script",
+                                                    live_object("default", "ConfigMap", "trace-script"))
+    assert ownership, "The seed was expected to remove the fixture's ownership metadata"
+    subprocess.run(ctl + ["-n", "default", "patch", "configmap", "trace-script", "--type=json",
+                          "--patch", json.dumps(ownership)], check=True, stdout=subprocess.DEVNULL)
     apply_values(scripted_values)
-    assert "requirements.txt" in live_object("default", "ConfigMap", "trace-script")["data"]
+    seeded = live_object("default", "ConfigMap", "trace-script")
+    assert "requirements.txt" in seeded["data"] and adopted(seeded["metadata"]), seeded["metadata"]
     holders = [key for key in companions() if companion_managers.MANAGER in managers_of(*key)]
     assert ("default", "ConfigMap", "trace-script") in holders and ("default", "Deployment", "trace-generator") in holders
     before, rollout = identities(), generator_rollout()

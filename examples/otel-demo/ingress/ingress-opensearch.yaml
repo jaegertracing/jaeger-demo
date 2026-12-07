@@ -44,8 +44,9 @@ spec:
 #   still strips /w/<id>/ as one workspace segment and routes the request to
 #   the usage-counter route. The refusal therefore matches the route behind any
 #   prefix of whole segments, or none: /(.*/)?api/ui_metric. nginx also decodes
-#   %0A to a line feed, which "." does not match, so (?s) makes "." match it
-#   too (#256).
+#   %0A to a line feed, which "." does not match, so the scoped (?s:...) makes
+#   "." match it too. The path keeps its leading slash, which the Kubernetes
+#   API requires even for ImplementationSpecific (#256).
 # - No cert-manager annotation: the Ingress above requests the certificate
 #   this one shares.
 apiVersion: networking.k8s.io/v1
@@ -62,7 +63,7 @@ spec:
     - host: opensearch.demo.jaegertracing.io
       http:
         paths:
-          - path: (?s)/(.*/)?api/ui_metric
+          - path: /(?s:.*/)?api/ui_metric
             pathType: ImplementationSpecific
             backend:
               service:

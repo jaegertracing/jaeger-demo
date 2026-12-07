@@ -942,7 +942,8 @@ and upgrades Dashboards and Jaeger to clients that verify it
 
 The scripts engine, the fallback after de-adoption, upgrades OpenSearch before
 the OTel Jaeger. When a run selects both, it checks OpenSearch for a fresh trace
-after the Jaeger upgrade rather than before it.
+after the Jaeger upgrade rather than before it, and leaves the public smoke
+checks, which read Jaeger, to the Jaeger deployment.
 
 Going back: pause the schedule, then roll `opensearch`, `opensearch-dashboards`
 and `jaeger/jaeger` back to the `revisionBefore` of that run's record

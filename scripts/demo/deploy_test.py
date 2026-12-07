@@ -261,9 +261,16 @@ class DeploymentTests(unittest.TestCase):
 
     @patch("deploy.run")
     def test_an_opensearch_upgrade_without_verification_runs_only_the_stack_script(self, run):
-        deploy.deploy_component("opensearch", dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch"), verify=False)
+        env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", RUN_PUBLIC_SMOKE_TESTS="true")
+        deploy.deploy_component("opensearch", env, verify=False)
         self.assertEqual(1, run.call_count)
         self.assertTrue(run.call_args.args[0][1].endswith("deploy-all.sh"))
+        # Its public smoke checks read Jaeger, which has not followed OpenSearch onto TLS yet.
+        self.assertEqual("false", run.call_args.kwargs["env"]["RUN_PUBLIC_SMOKE_TESTS"])
+        self.assertEqual("true", env["RUN_PUBLIC_SMOKE_TESTS"])
+        run.reset_mock()
+        deploy.deploy_component("opensearch", env)
+        self.assertEqual("true", run.call_args_list[0].kwargs["env"]["RUN_PUBLIC_SMOKE_TESTS"])
 
     @patch("deploy.run")
     def test_snapshot_exports_are_loaded_for_the_event_that_ran(self, run):

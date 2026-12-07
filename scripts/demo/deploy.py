@@ -153,7 +153,12 @@ def deploy_component(component, env, verify=True):
     stack, scope = COMPONENTS[component]
     directory = ROOT / "examples" / ("otel-demo" if stack == "otel" else "oci")
     mode = env.get("JAEGER_DEMO_DEPLOY_MODE", "upgrade")
-    run(["bash", str(directory / "deploy-all.sh"), mode], env=component_env(component, env))
+    child_env = component_env(component, env)
+    if not verify:
+        # The public smoke checks read Jaeger through OpenSearch, so a deferred OpenSearch upgrade
+        # leaves them to the Jaeger deployment that follows it.
+        child_env["RUN_PUBLIC_SMOKE_TESTS"] = "false"
+    run(["bash", str(directory / "deploy-all.sh"), mode], env=child_env)
     if scope == "opensearch" and verify:
         verify_opensearch(env)
 

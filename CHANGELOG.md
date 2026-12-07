@@ -70,6 +70,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#251](https://github.com/jaegertracing/jaeger-demo/pull/251),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
+- `docs/MIGRATION.md` records the maintainer's acceptance of the fingerprint
+  reconciler's rollout in its evidence and in the phase 8 status
+  ([#252](https://github.com/jaegertracing/jaeger-demo/pull/252),
+  refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
+
 ### Removed
 
 - The component fingerprint reconciler. Neither engine fingerprints component

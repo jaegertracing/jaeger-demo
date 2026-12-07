@@ -428,8 +428,9 @@ What a failed run leaves behind:
   route kept answering 502, 503 or 504, or the connection failed, for the whole
   wait. The message ends with the last status. Check the Dashboards Pod's
   readiness and the ingress before a rerun.
-- A scheduled run refuses a release in a `pending-*` state, and a failed Jaeger
-  release, until an operator repairs it.
+- A scheduled run refuses a release in a `pending-*` or `unknown` state until an
+  operator repairs it ([recover a pending release](cutover.md#recover-a-pending-release)).
+  A `failed` release, Jaeger included, is synced by the next run.
 - A run that stops at **Verify the deployment identity's access** changed
   nothing. The credential lacks part of `ops/rbac/deployer.yaml`; an
   administrator applies the role and reruns `check`

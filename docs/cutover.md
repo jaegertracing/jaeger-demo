@@ -582,8 +582,8 @@ It must report `manual: 0 difference(s)`.
 
 None of these writes to the cluster. Keep every output in `$RECORD`.
 
-1. The schedule is paused, Helmfile is not the scheduled engine, and no writer is
-   queued or running. On the maintainer's machine:
+1. The schedule is paused and no writer is queued or running. On the
+   maintainer's machine:
 
    <!-- not-rehearsed: GitHub repository variables and workflow runs -->
    ```bash

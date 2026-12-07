@@ -323,9 +323,13 @@ own cluster:
   Secrets with them, then creates the namespaces and the Secrets again before it
   installs anything. It needs no separate step.
 
-The REST port (9200) is plain HTTP inside the cluster and has no public route
-([#219](https://github.com/jaegertracing/jaeger-demo/issues/219) tracks TLS).
-Port 9200 through `start-port-forward.sh` now needs credentials.
+The REST port (9200) serves TLS inside the cluster and has no public route
+([#219](https://github.com/jaegertracing/jaeger-demo/issues/219)). Its
+certificate is signed by the CA that `bootstrap` creates, in
+`opensearch/opensearch-security-certs` (`root-ca.pem`). Port 9200 through
+`start-port-forward.sh` needs credentials and that CA, for example
+`curl --cacert root-ca.pem https://localhost:9200/`; the certificate names
+`localhost`.
 
 **Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage counters
 with the server's own identity, and no Dashboards setting removes the route. A

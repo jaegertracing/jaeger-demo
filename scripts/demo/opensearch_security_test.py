@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -555,11 +556,28 @@ class CommandTests(unittest.TestCase):
         cluster = Cluster()
         bootstrap(cluster)
         parsed = []
-        text = "X509v3 Subject Alternative Name: \n    DNS:a, DNS:b, IP Address:127.0.0.1\n"
+        text = ("Certificate:\n    X509v3 extensions:\n        X509v3 Subject Alternative Name: \n"
+                "            DNS:a, DNS:b, IP Address:127.0.0.1\n        X509v3 Key Usage: critical\n")
         names = security.certificate_names(cluster, "fixture", parse=lambda pem: parsed.append(pem) or text)
         self.assertEqual(["DNS:a", "DNS:b", "IP Address:127.0.0.1"], names)
         self.assertEqual([FAKE_CERTIFICATES["node.pem"]], parsed)
         self.assertIsNone(security.certificate_names(Cluster(), "fixture", parse=lambda pem: text))
+
+    def test_real_certificates_name_every_client_address(self):
+        if security.shutil.which("openssl") is None:
+            self.skipTest("openssl is not installed")
+        certs = security.certificates()
+        cluster = Cluster()
+        cluster.secrets[(security.NAMESPACE, security.CERTIFICATES[0])] = {
+            key: base64.b64encode(value).decode() for key, value in certs.items()}
+        self.assertEqual(list(security.NODE_NAMES), security.certificate_names(cluster, "fixture"))
+        # The node certificate verifies against the CA for the Service name the clients use.
+        with tempfile.TemporaryDirectory() as temp:
+            for key, value in certs.items():
+                (Path(temp) / key).write_bytes(value)
+            done = subprocess.run(["openssl", "verify", "-CAfile", "root-ca.pem", "node.pem"], cwd=temp,
+                                  capture_output=True, text=True)
+            self.assertEqual(0, done.returncode, done.stderr)
 
     def test_requirements_names_what_is_missing_and_touches_no_cluster(self):
         self.assertEqual(["openssl", "helm"], security.requirements(which=lambda tool: None))

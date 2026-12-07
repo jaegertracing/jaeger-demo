@@ -8,7 +8,9 @@ Installs the pinned OpenSearch chart as production runs it before this change,
 with the security plugin disabled, and writes indices to its data volume. It
 then creates the credentials with opensearch_security.py bootstrap and upgrades
 the same release in place with the hosted demo's committed values: the plugin
-starts from the committed policy, the data and the volume claim stay. It checks
+starts from the committed policy, the data and the volume claim stay, and the REST
+port serves TLS with the bootstrapped certificate, which every request verifies;
+a plain-HTTP request is refused (#219). It checks
 what each account may do on the REST port, that a visitor of Dashboards without
 a login can read the workspace and the spans and can write nothing, that the
 reviewed policy can be applied again through the REST API, and that replacing a
@@ -48,6 +50,8 @@ TRACES = ["jaeger-main-jaeger-dependencies-2026-01-01", "jaeger-main-jaeger-samp
 OTHERS = [".rehearsal-kept", "jaeger-archive-jaeger-span-2026-01-01", "jaeger-main-jaeger-span-2026-01-01-000001",
           "jaeger-main-jaeger-spans-2026-01-01", "unrelated-2026-01-01"]
 TEMPLATE = "jaeger-main-jaeger-span"
+# The REST port before the change, when it served plain HTTP.
+PLAIN_API = "http://localhost:9200/"
 
 
 def unsecured_values():
@@ -170,9 +174,10 @@ def exercise(cfg, context):
         return subprocess.run(kubectl + args, input=body, text=True, check=True, capture_output=True).stdout
 
     def engine(method, path):
-        """A read as the demo-operator, with the credentials file the operator scripts use."""
+        """A read as the demo-operator, with the credentials file and the CA the operator scripts use."""
         command = kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--",
-                             "curl", "-fsS", "--max-time", "60", "-K", reset.CREDENTIALS, "-X", method, reset.API + path]
+                             "curl", "-fsS", "--max-time", "60", "--cacert", reset.CA, "-K", reset.CREDENTIALS,
+                             "-X", method, reset.API + path]
         return json.loads(subprocess.run(command, text=True, check=True, capture_output=True).stdout)
 
     passwords = {}
@@ -181,8 +186,8 @@ def exercise(cfg, context):
         """The HTTP status of one request as a named account, or without credentials for None."""
         target = kubectl + ["-n", reset.NAMESPACE, "exec", "-i", reset.POD, "-c", reset.CONTAINER, "--", "curl"]
         if user is None:
-            command = target + ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "60", "-X", method,
-                                reset.API + path]
+            command = target + ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "60", "--cacert", reset.CA,
+                                "-X", method, reset.API + path]
             if body is not None:
                 command += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
             return subprocess.run(command, text=True, check=True, capture_output=True).stdout.strip()
@@ -192,6 +197,15 @@ def exercise(cfg, context):
         # The request, password and body travel on standard input, as opensearch_security.py apply sends them.
         config = security.curl_config(user, passwords[user], method, path, body)
         return subprocess.run(target + ["-K", "-"], input=config, text=True, check=True, capture_output=True).stdout.strip()
+
+    def answers_tls(host, ca):
+        """Whether curl in the engine's container completes a verified TLS handshake with the REST port."""
+        trust = ["--cacert", ca] if ca else []
+        done = subprocess.run(kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--", "curl", "-s",
+                                         "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "30", *trust,
+                                         f"https://{host}:9200/"], text=True, capture_output=True)
+        # Any HTTP status means the verified handshake completed; curl prints 000 when it did not.
+        return done.returncode == 0 and done.stdout.strip() not in ("", "000")
 
     def indices():
         return sorted(row["index"] for row in engine("GET", "_cat/indices?format=json&h=index&expand_wildcards=all"))
@@ -218,9 +232,9 @@ def exercise(cfg, context):
             raise AssertionError("OpenSearch did not answer")
 
         def plain(method, path, body=None):
-            """A request without credentials, as every client sent before the security plugin was enabled."""
+            """A request without credentials over plain HTTP, as every client sent before the plugin was enabled."""
             command = kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--",
-                                 "curl", "-fsS", "--max-time", "60", "-X", method, reset.API + path]
+                                 "curl", "-fsS", "--max-time", "60", "-X", method, PLAIN_API + path]
             if body is not None:
                 command += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
             return json.loads(subprocess.run(command, text=True, check=True, capture_output=True).stdout)
@@ -267,12 +281,21 @@ def exercise(cfg, context):
         assert unsecured <= secured and ".opendistro_security" in secured, secured - unsecured
         counts = {row["index"]: row["docs.count"] for row in engine("GET", "_cat/indices?format=json&h=index,docs.count")}
         assert counts[TRACES[3]] == "1", counts
-        # A request without credentials worked a moment ago and is now the read-only anonymous user.
+        # The plain-HTTP request that worked a moment ago is refused: the port now speaks TLS only (#219).
         try:
-            plain("PUT", "unsecured-leftover", small)
-            raise AssertionError("An unauthenticated write succeeded after the upgrade")
+            plain("GET", "")
+            raise AssertionError("A plain-HTTP request succeeded after the upgrade")
         except subprocess.CalledProcessError:
             pass
+        # The certificate names the Service in every form a client uses, and a client that trusts
+        # another CA, or none, cannot connect.
+        names = security.certificate_names(admin_run, context)
+        assert set(security.NODE_NAMES) <= set(names), names
+        for host in ("localhost", "127.0.0.1"):
+            assert answers_tls(host, reset.CA), host
+        assert not answers_tls("localhost", None), "The REST certificate verified without the bootstrapped CA"
+        # A request without credentials is now the read-only anonymous user.
+        assert send(None, "PUT", "unsecured-leftover", small) == "403"
 
         # Jaeger's own account creates templates, indices and documents in its families.
         assert send("jaeger", "PUT", "_index_template/" + TEMPLATE + "-next",
@@ -314,8 +337,9 @@ def exercise(cfg, context):
         assert send("workspace-bootstrap", "POST", search, {"size": 1}) == "200"
         assert send("jaeger", "GET", "") == "200"
         wrong = subprocess.run(kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--", "curl", "-s",
-                                          "-o", "/dev/null", "-w", "%{http_code}", "-u", "jaeger:not-the-password",
-                                          reset.API], text=True, check=True, capture_output=True).stdout
+                                          "-o", "/dev/null", "-w", "%{http_code}", "--cacert", reset.CA,
+                                          "-u", "jaeger:not-the-password", reset.API],
+                                 text=True, check=True, capture_output=True).stdout
         assert wrong == "401", wrong
 
         # The reviewed policy applies again through the REST API, as an administrator applies a later edit.
@@ -428,9 +452,29 @@ def exercise(cfg, context):
                                     env=dict(os.environ, KUBECONFIG=str(manual)), text=True, capture_output=True)
             assert answer.stdout.strip() == "no", (verb, resource, answer.stdout)
 
+        # Reissuing the certificates replaces the pair and the clients' CA copy together. After the restart
+        # the engine serves the new certificate, which verifies against the new CA in both places (#219).
+        def secret_key(namespace, name, key):
+            return security.read_key(admin_run, context, namespace, name, key)
+
+        old_node = secret_key(reset.NAMESPACE, security.CERTIFICATES[0], "node.pem")
+        replaced = security.reissue(context, run=admin_run)
+        assert set(replaced.values()) == {"replaced"}, replaced
+        new_ca = secret_key(reset.NAMESPACE, security.CERTIFICATES[0], "root-ca.pem")
+        assert secret_key(*security.CA_SECRET[:2], security.CA_SECRET[2][0]) == new_ca
+        assert secret_key(reset.NAMESPACE, security.CERTIFICATES[0], "node.pem") != old_node
+        kube(["-n", reset.NAMESPACE, "rollout", "restart", "statefulset/" + reset.STATEFULSET])
+        kube(["-n", reset.NAMESPACE, "rollout", "status", "statefulset/" + reset.STATEFULSET, "--timeout=5m"])
+        answering(lambda path: engine("GET", path))
+        served = subprocess.run(kubectl + ["-n", reset.NAMESPACE, "exec", reset.POD, "-c", reset.CONTAINER, "--", "cat",
+                                           reset.CA], check=True, capture_output=True).stdout
+        assert served == new_ca, "The restarted engine mounts another CA"
+        assert answers_tls("localhost", reset.CA) and set(security.NODE_NAMES) <= set(security.certificate_names(admin_run, context))
+
     print(json.dumps({"chart": "opensearch-" + version, "accessCheckDifferences": 0, "refusedRequests": len(refusals),
                       "deletedTraceIndices": len(TRACES), "keptIndices": len(kept),
-                      "templateKept": True, "jaegerStandInRestarted": True, "freshTraceCheck": "not rehearsed"}))
+                      "templateKept": True, "jaegerStandInRestarted": True, "freshTraceCheck": "not rehearsed",
+                      "restTlsVerified": True, "plainHttpRefused": True, "certificatesReissued": True}))
 
 
 if __name__ == "__main__":

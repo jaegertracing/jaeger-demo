@@ -683,15 +683,23 @@ writer is a named internal user with its own role.
 | `demo-operator` | `verify_trace.py`, `opensearch_reset.py`, `opensearch-expand-volume.sh`, in the OpenSearch container | `opensearch/opensearch-operator-curl`: `curlrc` |
 | `security-admin` | An administrator [changing the security policy](#changing-the-security-policy). Mounted in no Pod | `opensearch/opensearch-security-admin`: `curlrc` |
 
-Two more Secrets hold no account: `opensearch/opensearch-internal-users`
-(`internal_users.yml`, the users with their password hashes) and
+Three more Secrets hold no account: `opensearch/opensearch-internal-users`
+(`internal_users.yml`, the users with their password hashes),
 `opensearch/opensearch-security-certs` (`root-ca.pem`, `node.pem`,
-`node-key.pem`). The transport layer requires TLS once the plugin is enabled,
-also on one node. The REST port (9200) stays plain HTTP inside the cluster and
-has no public route, so the passwords cross the cluster network unencrypted.
-That is a recorded exception to the execution contract
-([docs/MIGRATION.md](MIGRATION.md#execution-contract)) until
-[#219](https://github.com/jaegertracing/jaeger-demo/issues/219) adds TLS there.
+`node-key.pem`) and `jaeger/opensearch-ca` (`ca-cert.pem`, a copy of
+`root-ca.pem`). The transport layer and the REST port (9200) both serve TLS with
+the node certificate, whose subject alternative names cover the Service in each
+form a client uses (`opensearch-cluster-single`, with `.opensearch`,
+`.opensearch.svc` and `.opensearch.svc.cluster.local`) and, for the scripts in
+the Pod, `localhost` and `127.0.0.1`
+([#219](https://github.com/jaegertracing/jaeger-demo/issues/219)). Every client
+verifies it against that CA: Jaeger (`tls.ca_file` in `jaeger-config.yaml`, from
+`jaeger/opensearch-ca`), the index cleaner (`storage.elasticsearch.tls` in
+`jaeger-values.yaml`, the same Secret), the Dashboards server
+(`opensearch.ssl.certificateAuthorities`, the `root-ca.pem` key of the
+certificates Secret only) and the operator scripts in the OpenSearch container
+(`curl --cacert` with the mounted `root-ca.pem`). A plain-HTTP request to the
+REST port is refused.
 
 - **Where the values live.** Only in those Secrets. They are in no file of this
   repository, no Helm release and no rendered manifest. The roles, the role
@@ -707,8 +715,9 @@ That is a recorded exception to the execution contract
   ```
 
   It creates each absent Secret: a random password per account, the internal
-  users with a bcrypt hash of each, and a new CA with one node certificate valid
-  for ten years. It hashes with the security plugin's own tool in a one-off Pod
+  users with a bcrypt hash of each, a new CA with one node certificate valid
+  for ten years, and the CA's copy for the `jaeger` namespace (from the existing
+  certificates when only that copy is absent). It hashes with the security plugin's own tool in a one-off Pod
   in the `opensearch` namespace, which reads the passwords on standard input.
   The Pod runs the image of the OpenSearch StatefulSet, or, before one exists,
   the application version of the pinned chart. It needs `openssl`, PyYAML and,
@@ -717,7 +726,10 @@ That is a recorded exception to the execution contract
   written to a file. An existing Secret is kept, so a second run changes
   nothing, and an existing `jaeger` password is hashed, not replaced. `status`
   in place of `bootstrap` reports `present`, `absent` or `incomplete` from the
-  key names alone and exits non-zero unless every Secret is present. A key with
+  key names alone, prints the names the node certificate covers, and exits
+  non-zero unless every Secret is present and the certificate names every client
+  address; a certificate from before #219 names none, and `status` then says to
+  [reissue](#reissuing-the-certificates). A key with
   an empty value counts as missing. The commands refuse an empty `--context`.
   No workflow identity runs them.
 - **What a deployment checks.** Before its first write, a Helmfile apply reads
@@ -734,7 +746,10 @@ That is a recorded exception to the execution contract
   `ES_PASSWORD` from the `jaeger` Secret and key in the OTel stack, and gives the
   binary a fixed placeholder, because validation only has to resolve the name. A
   literal `ES_PASSWORD` in that stack fails the gate, as does any other
-  environment value that is not a literal.
+  environment value that is not a literal. It also accepts exactly one more
+  mount in that stack: the `ca-cert.pem` key of `jaeger/opensearch-ca`, read-only
+  at `/es-tls/ca-cert.pem`, which `tls.ca_file` names. `jaeger validate` checks
+  that setting without reading the file.
 - **The script path.** An upgrade with `examples/otel-demo/deploy-all.sh` reads
   the Secrets of the releases in its scope before its first change and stops
   while one is missing. `clean`, which only an administrator runs, deletes both
@@ -844,9 +859,52 @@ schedule for `jaeger` and `kibanaserver`, because the old password stops working
 at once and the reader fails until its restart. `bootstrap` never replaces a
 password: it refuses to create one for an account whose hash already exists.
 
-The certificates are independent of the accounts: delete
-`opensearch-security-certs`, run `bootstrap`, and restart the OpenSearch Pod
-during a paused schedule.
+### Reissuing the certificates
+
+The certificates are independent of the accounts. The CA key is not kept, so the
+CA and the node certificate are replaced as a pair, together with the clients'
+copy of the CA:
+
+<!-- not-rehearsed: an administrator's command with a placeholder; the opensearch-reset rehearsal calls the same function on kind -->
+```bash
+python3 scripts/demo/opensearch_security.py reissue --context <kubeconfig-context>
+```
+
+It replaces `opensearch/opensearch-security-certs` and `jaeger/opensearch-ca`
+and prints no key. A running Pod keeps the certificates it started with, so with
+the REST port on TLS every client fails to verify a restarted engine, or a
+restarted client fails to verify the running engine, until all of them have
+restarted. Pause the schedule, then restart the OpenSearch Pod, then Jaeger and
+Dashboards (`kubectl -n opensearch rollout restart statefulset/opensearch-cluster-single`,
+then `kubectl -n jaeger rollout restart deployment/jaeger` and
+`kubectl -n opensearch rollout restart deployment/opensearch-dashboards`), and
+run `status`. The index cleaner reads the new copy at its next run.
+
+Before the first deployment with TLS on the REST port, `reissue` is the step
+that gives an older certificate the names a client verifies. While the REST port
+is still plain HTTP nothing reads the new pair until that deployment restarts
+OpenSearch, so reissuing then needs no restart of its own
+([Turning on TLS for the REST port](#turning-on-tls-for-the-rest-port)).
+
+### Turning on TLS for the REST port
+
+The deployment that turns on TLS restarts OpenSearch onto the new port setting
+and upgrades Dashboards and Jaeger to clients that verify it
+([#219](https://github.com/jaegertracing/jaeger-demo/issues/219)):
+
+1. `status` reports every Secret present, including `jaeger/opensearch-ca`, and
+   the node certificate names every client address. If not, an administrator runs
+   `bootstrap` for the missing CA copy and `reissue` for a certificate without
+   the names; both change only Secrets.
+2. Pause the schedule, merge, and dispatch with `engine=helmfile` and
+   `expected_config_sha`
+   ([When a change alters a release's objects](#when-a-change-alters-a-releases-objects)).
+   The OpenSearch Pod restarts first; until Dashboards and Jaeger have been
+   upgraded after it, they still send plain HTTP and fail, so trace ingestion and
+   the Dashboards route pause for those minutes.
+3. The run's own checks cover a fresh trace, the engine version through the
+   operator's TLS request and the refused anonymous write. The 23:55 UTC index
+   cleaner run is the first to show that the cleaner verifies the certificate.
 
 ## Helmfile engine
 

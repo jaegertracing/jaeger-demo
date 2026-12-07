@@ -293,12 +293,15 @@ def certificate_names(run, context, parse=None):
     pem = read_key(run, context, NAMESPACE, CERTIFICATES[0], "node.pem")
     if parse is None:
         def parse(data):
-            done = subprocess.run(["openssl", "x509", "-noout", "-ext", "subjectAltName"], input=data, capture_output=True)
+            # -text, not -ext: LibreSSL, the openssl of macOS, has no -ext.
+            done = subprocess.run(["openssl", "x509", "-noout", "-text"], input=data, capture_output=True)
             if done.returncode:
                 raise Refused("openssl could not read the node certificate")
             return done.stdout.decode()
-    text = parse(pem)
-    return [name.strip() for line in text.splitlines()[1:] for name in line.split(",") if name.strip()]
+    lines = [line.strip() for line in parse(pem).splitlines()]
+    heading = "X509v3 Subject Alternative Name:"
+    found = [lines[i + 1] for i, line in enumerate(lines[:-1]) if line.startswith(heading)]
+    return [name.strip() for name in (found[0] if found else "").split(",") if name.strip()]
 
 
 def reissue(context, run=kubectl, make_certificates=certificates):

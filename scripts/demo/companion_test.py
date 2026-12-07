@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import unquote_to_bytes
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,31 @@ import yaml
 
 import companion_ownership as ownership
 from companion_values import CHECKSUM, GENERATORS, MANIFESTS, ROOT, script_checksum, source_values
+
+
+def nginx_normalized(path):
+    """The path as nginx matches it: percent-decoded once, repeated slashes merged, dot segments resolved."""
+    path = unquote_to_bytes(path.split("?", 1)[0]).decode("latin-1")
+    path = re.sub("/+", "/", path)
+    segments = []
+    for segment in path.split("/"):
+        if segment == ".":
+            continue
+        if segment == "..":
+            if len(segments) > 1:
+                segments.pop()
+            continue
+        segments.append(segment)
+    normalized = "/".join(segments)
+    if path.endswith(("/.", "/..")) and not normalized.endswith("/"):
+        normalized += "/"
+    return normalized
+
+
+def ingress_refuses(rule, path):
+    """Whether a path of the refusal Ingress matches the request, as ingress-nginx would."""
+    normalized = nginx_normalized(path)
+    return any(re.match(p["path"], normalized, re.IGNORECASE) for p in rule["http"]["paths"])
 
 
 class CompanionTest(unittest.TestCase):
@@ -264,20 +290,32 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual("nginx", refusal["spec"]["ingressClassName"])
         rule, = refusal["spec"]["rules"]
         self.assertEqual(served["spec"]["rules"][0]["host"], rule["host"])
-        self.assertEqual([("/api/ui_metric", "ImplementationSpecific"), ("/w/[^/]+/api/ui_metric", "ImplementationSpecific")],
+        self.assertEqual([("/api/ui_metric", "ImplementationSpecific"), ("/w(/.*)?/api/ui_metric", "ImplementationSpecific")],
                          [(path["path"], path["pathType"]) for path in rule["http"]["paths"]])
         self.assertEqual(served["spec"]["tls"], refusal["spec"]["tls"])
         # The certificate is requested by the served Ingress only; this one has no issuer annotation.
         self.assertFalse([key for key in refusal["metadata"]["annotations"] if key.startswith("cert-manager.io/")])
         # The ingress matches the regular expressions case-insensitively, anchored at the start.
         for path in ("/api/ui_metric/report", "/w/observability/api/ui_metric/report", "/w/x/api/ui_metric",
-                     "/API/UI_METRIC/report"):
+                     "/API/UI_METRIC/report",
+                     # Copilot on #256: an encoded slash in the workspace ID is decoded before the ingress
+                     # matches, so the workspace prefix has several segments; Dashboards still strips
+                     # /w/<id%2Fx>/ as one segment and routes the request to the usage-counter route.
+                     "/w/observability%2Fx/api/ui_metric/report", "/w/observability%2fx/api/ui_metric/report",
+                     "/w/observability%2Fx%2Fy/api/ui_metric/report", "/%77/observability%2Fx/api/ui_metric/report",
+                     # Double-encoded slash: decoded once, so the workspace ID keeps a literal %2F.
+                     "/w/observability%252Fx/api/ui_metric/report",
+                     # Empty workspace segment, literal or encoded, which slash merging collapses.
+                     "/w//api/ui_metric/report", "/w/%2F/api/ui_metric/report", "//api/ui_metric/report",
+                     # Dot segments, trailing slash and encoded letters.
+                     "/w/x/./api/ui_metric/report", "/w/observability/api/ui_metric/report/",
+                     "/w/x/%61pi/ui_metric/report", "/w/x/api%2Fui_metric/report"):
             with self.subTest(path=path):
-                self.assertTrue(any(re.match(p["path"], path, re.IGNORECASE) for p in rule["http"]["paths"]))
+                self.assertTrue(ingress_refuses(rule, path))
         for path in ("/", "/app/home", "/w/observability/app/explore", "/api/status",
                      "/w/observability/api/saved_objects/x", "/api/saved_objects/index-pattern/x"):
             with self.subTest(path=path):
-                self.assertFalse(any(re.match(p["path"], path, re.IGNORECASE) for p in rule["http"]["paths"]))
+                self.assertFalse(ingress_refuses(rule, path))
 
     def test_de_adoption_reads_only_the_recorded_objects_when_helm_created_one(self):
         # Production's adoption record names the twelve adopted objects; Helm created the

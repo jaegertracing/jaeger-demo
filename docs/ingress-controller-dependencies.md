@@ -30,7 +30,7 @@ All six specify `ingressClassName: nginx`. The OCI file omits a namespace;
 | `default/jaeger-root-redirect` | [OCI ingress](../examples/oci/ingress.yaml) | `demo.jaegertracing.io`: `/`, `Prefix` | `demo-jaeger-tls` |
 | `jaeger/jaeger-demo-ingress` | [Jaeger ingress](../examples/otel-demo/ingress/ingress-jaeger.yaml) | `jaeger.demo.jaegertracing.io` and `hotrod.demo.jaegertracing.io`: `/`, `Prefix` | `jaeger-demo-tls` |
 | `opensearch/opensearch-demo-ingress` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/`, `Prefix` | `opensearch-demo-tls` |
-| `opensearch/opensearch-demo-refused-routes` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/(.*/)?api/ui_metric`, `ImplementationSpecific` | `opensearch-demo-tls` |
+| `opensearch/opensearch-demo-refused-routes` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `(?s)/(.*/)?api/ui_metric`, `ImplementationSpecific` | `opensearch-demo-tls` |
 | `otel-demo/otel-demo-ingress` | [Shop ingress](../examples/otel-demo/ingress/ingress-otel-demo.yaml) | `shop.demo.jaegertracing.io`: `/`, `Prefix` | `otel-demo-tls` |
 
 The OCI paths route to `jaeger-query:16686`, `prometheus-grafana:80` and

@@ -290,7 +290,7 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual("nginx", refusal["spec"]["ingressClassName"])
         rule, = refusal["spec"]["rules"]
         self.assertEqual(served["spec"]["rules"][0]["host"], rule["host"])
-        self.assertEqual([("/(.*/)?api/ui_metric", "ImplementationSpecific")],
+        self.assertEqual([("(?s)/(.*/)?api/ui_metric", "ImplementationSpecific")],
                          [(path["path"], path["pathType"]) for path in rule["http"]["paths"]])
         self.assertEqual(served["spec"]["tls"], refusal["spec"]["tls"])
         # The certificate is requested by the served Ingress only; this one has no issuer annotation.
@@ -314,7 +314,11 @@ class CompanionTest(unittest.TestCase):
                      # the /w segment, so the normalized path no longer starts with /w/. Dashboards keeps
                      # "..%2Fx" as the workspace ID and still routes to the usage-counter route.
                      "/w/..%2Fx/api/ui_metric/report", "/w/%2e%2e%2Fx/api/ui_metric/report",
-                     "/w/.%2e%2fx/api/ui_metric/report", "/w/x/..%2F..%2Fy/api/ui_metric/report"):
+                     "/w/.%2e%2fx/api/ui_metric/report", "/w/x/..%2F..%2Fy/api/ui_metric/report",
+                     # Copilot a third time on #256: nginx decodes %0A to a line feed, which "." skips
+                     # unless the regular expression is in single-line mode, (?s).
+                     "/w/observability%0Ax/api/ui_metric/report", "/w/observability%0ax/api/ui_metric/report",
+                     "/w/observability%0Dx/api/ui_metric/report", "/w/observability%09x/api/ui_metric/report"):
             with self.subTest(path=path):
                 self.assertTrue(ingress_refuses(rule, path))
         for path in ("/", "/app/home", "/w/observability/app/explore", "/api/status",

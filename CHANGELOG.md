@@ -22,7 +22,7 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
-## 2026-12-06
+## 2026-12-07
 
 ### Changed
 
@@ -33,6 +33,22 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   scheduled run. It stays the fallback after de-adoption
   ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
   fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
+
+### Removed
+
+- The component fingerprint reconciler. Neither engine fingerprints component
+  inputs, selects components by them, or patches the
+  `default/jaeger-demo-deployment-revisions` ConfigMap; the Helmfile engine no
+  longer reads or requires it, and only the scripts engine's reviewed handover
+  still checks that it exists. The `fingerprints` field leaves the deploy
+  record. The ConfigMap itself stays in the cluster until its separately
+  approved retirement; do not delete it
+  ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
+  fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
+
+## 2026-12-06
+
+### Changed
 
 - The kind fixture pins in CI have one definition. The `adoption`,
   `deployer-access` and `operations` jobs read the kind version, its SHA-256 and
@@ -91,18 +107,6 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   and probes a release's version after a sync with `helm history` instead of
   `helm list`. It embeds the Helm version already pinned
   ([#244](https://github.com/jaegertracing/jaeger-demo/pull/244)).
-
-### Removed
-
-- The component fingerprint reconciler. Neither engine fingerprints component
-  inputs, selects components by them, or patches the
-  `default/jaeger-demo-deployment-revisions` ConfigMap; the Helmfile engine no
-  longer reads or requires it, and only the scripts engine's reviewed handover
-  still checks that it exists. The `fingerprints` field leaves the deploy
-  record. The ConfigMap itself stays in the cluster until its separately
-  approved retirement; do not delete it
-  ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
-  fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
 ## 2026-12-05
 

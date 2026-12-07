@@ -143,7 +143,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   `stack_health.py --stack otel` now requires that refusal for both forms, so
   the smoke check fails until the Ingress is deployed; its OTel step limit is
   255 seconds and its job limit 26 minutes
-  ([#254](https://github.com/jaegertracing/jaeger-demo/pull/254),
+  ([#256](https://github.com/jaegertracing/jaeger-demo/pull/256),
   fixes [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 - The OpenSearch REST port serves TLS, and every client verifies it: Jaeger and
   its index cleaner against the new `jaeger/opensearch-ca` Secret, Dashboards and

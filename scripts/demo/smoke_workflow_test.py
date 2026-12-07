@@ -17,7 +17,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / '.github/workflows/demo-smoke.yml').read_text()
 CI = (ROOT / '.github/workflows/ci.yml').read_text()
-DEPLOY = (ROOT / '.github/workflows/ci-deploy-demo.yml').read_text()
 JOB = yaml.safe_load(WORKFLOW)['jobs']['smoke']
 STEPS = {step['name']: step for step in JOB['steps'] if 'name' in step}
 # One stack_health.py run makes this many sequential requests, each with the
@@ -102,9 +101,8 @@ class SmokeWorkflowTests(unittest.TestCase):
         self.assertTrue(checkout)
         self.assertEqual(checkout, pinned(CI, 'actions/checkout'))
         self.assertIn('persist-credentials: false', WORKFLOW)
-        slack = pinned(WORKFLOW, 'rtCamp/action-slack-notify')
-        self.assertTrue(slack)
-        self.assertEqual(slack, pinned(DEPLOY, 'rtCamp/action-slack-notify'))
+        # The only action is checkout; the Slack steps post with curl (workflow_test.SlackNotificationTests).
+        self.assertEqual({'actions/checkout'}, {step['uses'].split('@')[0] for step in JOB['steps'] if 'uses' in step})
 
     def test_uses_only_the_webhook_secret(self):
         self.assertEqual(set(re.findall(r'secrets\.(\w+)', WORKFLOW)), {'SLACK_WEBHOOK_URL'})
@@ -197,7 +195,7 @@ class AlertWiringTests(unittest.TestCase):
     def test_slack_steps_follow_the_helper_output_only(self):
         self.assertEqual("always() && steps.alert.outputs.action == 'failed'", self.FAILED['if'])
         self.assertEqual("always() && steps.alert.outputs.action == 'recovered'", self.RECOVERED['if'])
-        slack = [step for step in JOB['steps'] if step.get('uses', '').startswith('rtCamp/action-slack-notify@')]
+        slack = [step for step in JOB['steps'] if 'SLACK_WEBHOOK' in (step.get('env') or {})]
         self.assertEqual([self.FAILED, self.RECOVERED], slack)
 
     def test_recovery_message_is_green_and_titled_differently(self):

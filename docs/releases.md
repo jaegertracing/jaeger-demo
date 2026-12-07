@@ -347,12 +347,26 @@ with an error and still restarts Jaeger before the step limit. The expansion job
 is limited to 85 minutes and its expansion step to 55, five more than the
 script's own 50-minute wait.
 
+Every notification is a `run` step that posts with `curl` and `jq` from the
+runner; no workflow pulls an action image to post, so a registry outage cannot
+silence a failed run. The webhook is the repository secret `SLACK_WEBHOOK_URL`,
+and `curl` reads it from standard input. A post is tried up to four times and
+stops after 90 seconds; only a 2xx answer counts, so a redirect fails the step. A
+retry after a lost reply can post the same message twice.
+
 A run that ends before its job starts, for example while it waits for approval
 or when a newer pending run replaces it, runs no steps and cannot report itself.
 The [run observer](../.github/workflows/demo-run-observer.yml) posts to the same
 channel for a deploy, smoke-check, trace-reset or volume-expansion run that was
 cancelled, failed, timed out or failed at startup while none of its jobs reached
-a runner. It stays silent when a job did start, because that job reports itself.
+a runner with its images ready. It stays silent when a job did start, because
+that job reports itself. A job whose action image pull or build, or whose job
+containers, did not succeed counts as not started: GitHub prepares those before
+the job's own steps, and a step that needs the image cannot run, although the run
+may still mark it successful. That happened to smoke run
+[46938756536](https://github.com/jaegertracing/jaeger-demo/actions/runs/46938756536)
+on December 2, 2026, before the workflows stopped using an action image to post
+([#245](https://github.com/jaegertracing/jaeger-demo/issues/245)).
 The observer runs from the workflow file on `main` and does not report its own
 failures. A run whose writer job never starts, for example because a reviewer
 rejects its approval, is reported too. The reset and volume-expansion workflows

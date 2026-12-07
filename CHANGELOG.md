@@ -75,6 +75,19 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#252](https://github.com/jaegertracing/jaeger-demo/pull/252),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
+### Fixed
+
+- A failed Slack post can no longer go unreported because an action image did
+  not pull. Every notification of the deploy, smoke, trace reset, volume
+  expansion and run observer workflows now posts with `curl` from the runner,
+  with three retries, instead of running the `rtCamp/action-slack-notify`
+  container; the failure messages name the commit instead of the action's extra
+  fields. The run observer also reports a run whose job could not prepare an
+  action image or job container, as smoke run 46938756536 could not on
+  December 2
+  ([#253](https://github.com/jaegertracing/jaeger-demo/pull/253),
+  fixes [#245](https://github.com/jaegertracing/jaeger-demo/issues/245)).
+
 ### Removed
 
 - The component fingerprint reconciler. Neither engine fingerprints component

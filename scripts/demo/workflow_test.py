@@ -4,6 +4,7 @@
 """Exercise the repository boundary before any deployment credentials are used."""
 
 import copy
+import json
 import os
 from pathlib import Path
 import re
@@ -31,7 +32,17 @@ def step_script(name):
 OCI_ENV = {name: '${{ secrets.%s }}' % name for name in (
     'OCI_CLI_USER', 'OCI_CLI_TENANCY', 'OCI_CLI_FINGERPRINT', 'OCI_CLI_KEY_CONTENT', 'OCI_CLI_REGION')}
 KUBECTL_CONFIGURATION = re.compile(r'oracle-actions/configure-kubectl-oke@[0-9a-f]{40}')
-SLACK_NOTIFICATION = re.compile(r'rtCamp/action-slack-notify@[0-9a-f]{40}')
+# Every Slack notification runs this one script, which posts with curl and jq.
+SLACK_STEPS = {
+    'ci-deploy-demo.yml': ['Send detailed Slack notification on failure'],
+    'ci-opensearch-reset.yml': ['Send detailed Slack notification on failure'],
+    'ci-opensearch-volume-expand.yml': ['Send detailed Slack notification on failure'],
+    'demo-run-observer.yml': ['Send Slack notification for a run that could not report itself'],
+    'demo-smoke.yml': ['Send Slack notification on failure', 'Send Slack notification on recovery'],
+}
+SLACK_SCRIPT = next(step['run'] for step in yaml.safe_load((WORKFLOWS / 'ci-deploy-demo.yml').read_text())
+                    ['jobs']['deploy']['steps'] if step['name'] == SLACK_STEPS['ci-deploy-demo.yml'][0])
+SLACK_ENV = {'SLACK_WEBHOOK', 'SLACK_COLOR', 'SLACK_ICON_EMOJI', 'SLACK_TITLE', 'SLACK_MESSAGE'}
 EXPRESSION = re.compile(r'\$\{\{(.*?)\}\}', re.DOTALL)
 USES_SECRETS = re.compile(r'\bsecrets\b', re.IGNORECASE)
 WRITERS = ('ci-deploy-demo.yml', 'ci-opensearch-reset.yml', 'ci-opensearch-volume-expand.yml')
@@ -69,7 +80,7 @@ def allowed_secret_reference(step, place, key, value):
     if place == 'with' and key == 'cluster' and value == '${{ secrets.OKE_CLUSTER_OCID }}':
         return bool(KUBECTL_CONFIGURATION.fullmatch(uses))
     if place == 'env' and key == 'SLACK_WEBHOOK' and value == '${{ secrets.SLACK_WEBHOOK_URL }}':
-        return bool(SLACK_NOTIFICATION.fullmatch(uses))
+        return not uses and step.get('run') == SLACK_SCRIPT and set(step['env']) == SLACK_ENV
     return False
 
 
@@ -106,6 +117,117 @@ def oci_credential_violations(workflow):
             if held and 'uses' in step and not KUBECTL_CONFIGURATION.fullmatch(step['uses']):
                 found.append(label + ': an action other than the pinned kubectl configuration')
     return found
+
+
+def run_slack_script(env, curl='cat > "$TEST_DIR/stdin"; printf 200'):
+    """Run the shared Slack script with stub curl and timeout and return (result, argv, stdin, payload).
+
+    argv holds the timeout stub's arguments, then the curl stub's; the curl stub's body prints
+    the HTTP status that --write-out reports.
+    """
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        (temp / 'bin').mkdir()
+        stub = temp / 'bin' / 'curl'
+        # The stub keeps its arguments and the posted body before the test directory goes away.
+        stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$TEST_DIR/argv"\n'
+                        'for arg; do case "$arg" in @*) cp "${arg#@}" "$TEST_DIR/payload";; esac; done\n'
+                        + curl + '\n')
+        stub.chmod(0o755)
+        limit = temp / 'bin' / 'timeout'
+        limit.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$TEST_DIR/timeout"\nshift\nexec "$@"\n')
+        limit.chmod(0o755)
+        full = {'PATH': f'{temp / "bin"}:{os.environ["PATH"]}', 'TEST_DIR': str(temp), 'RUNNER_TEMP': str(temp),
+                **env}
+        result = subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', SLACK_SCRIPT],
+                                env=full, capture_output=True, text=True, check=False)
+
+        def read(name):
+            return (temp / name).read_text() if (temp / name).exists() else None
+        argv = None if read('argv') is None else (read('timeout') or '') + read('argv')
+        return result, argv, read('stdin'), read('payload')
+
+
+class SlackNotificationTests(unittest.TestCase):
+    WEBHOOK = 'https://hooks.slack.com/services/T000/B000/secretpart'
+    ENV = {'SLACK_WEBHOOK': WEBHOOK, 'SLACK_COLOR': 'danger', 'SLACK_ICON_EMOJI': ':warning:',
+           'SLACK_TITLE': '🚨 Title with "quotes"', 'SLACK_MESSAGE': "*Run ID:* 1\nIt's <https://x|🔗 View>\n"}
+
+    def test_every_notification_runs_the_shared_script_without_an_action(self):
+        found = {}
+        for path in sorted(WORKFLOWS.glob('*.yml')):
+            source = path.read_text()
+            # No workflow pulls an action image to post, so a failed pull cannot silence a run (#245).
+            self.assertNotIn('action-slack-notify', source.lower(), path.name)
+            for job in (yaml.safe_load(source).get('jobs') or {}).values():
+                for step in job.get('steps') or []:
+                    if 'SLACK_WEBHOOK' in (step.get('env') or {}) or 'slack' in step.get('name', '').lower():
+                        found.setdefault(path.name, []).append(step['name'])
+                        with self.subTest(workflow=path.name, step=step['name']):
+                            self.assertNotIn('uses', step)
+                            self.assertEqual(SLACK_SCRIPT, step['run'])
+                            self.assertEqual(SLACK_ENV, set(step['env']))
+                            self.assertEqual('${{ secrets.SLACK_WEBHOOK_URL }}', step['env']['SLACK_WEBHOOK'])
+                            self.assertIn(step['env']['SLACK_COLOR'], ('danger', 'good'))
+        self.assertEqual(SLACK_STEPS, found)
+        self.assertNotIn('${{', SLACK_SCRIPT)
+
+    def test_posts_one_attachment_with_the_title_message_and_color(self):
+        result, argv, stdin, payload = run_slack_script(self.ENV)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'channel': '#jaeger-operations', 'username': 'Jaeger CI Bot', 'icon_emoji': ':warning:',
+                          'attachments': [{'fallback': self.ENV['SLACK_TITLE'], 'color': 'danger',
+                                           'title': self.ENV['SLACK_TITLE'], 'text': self.ENV['SLACK_MESSAGE'],
+                                           'footer': 'Jaeger CI/CD Pipeline', 'mrkdwn_in': ['text']}]},
+                         json.loads(payload))
+        args = argv.splitlines()
+        # The whole post, retries and Retry-After waits included, is bounded.
+        self.assertEqual(['90', 'curl'], args[:2])
+        self.assertEqual('%{http_code}', args[args.index('--write-out') + 1])
+        for flag in ('--fail', '--show-error', '--retry-all-errors'):
+            self.assertIn(flag, args)
+        self.assertEqual('20', args[args.index('--max-time') + 1])
+        self.assertEqual('3', args[args.index('--retry') + 1])
+        self.assertIn('Content-Type: application/json', args)
+
+    def test_the_webhook_reaches_curl_on_standard_input_only(self):
+        result, argv, stdin, payload = run_slack_script(self.ENV)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('url = "%s"\n' % self.WEBHOOK, stdin)
+        self.assertEqual('-', argv.splitlines()[argv.splitlines().index('--config') + 1])
+        for text in (argv, payload, result.stdout, result.stderr):
+            self.assertNotIn('secretpart', text)
+
+    def test_an_empty_webhook_or_a_failed_post_fails_the_step(self):
+        result, argv, _, _ = run_slack_script(dict(self.ENV, SLACK_WEBHOOK=''))
+        self.assertNotEqual(0, result.returncode)
+        self.assertIsNone(argv)
+        self.assertIn('SLACK_WEBHOOK_URL secret is empty', result.stderr)
+        result, argv, _, _ = run_slack_script(self.ENV, curl='cat > /dev/null; exit 22')
+        self.assertEqual(22, result.returncode)
+        result, argv, _, _ = run_slack_script(self.ENV, curl='cat > /dev/null; exit 124')
+        self.assertEqual(124, result.returncode)
+
+    def test_only_a_2xx_answer_counts_as_delivered(self):
+        # curl does not follow a redirect and --fail accepts it, so the post never arrived.
+        for status in ('302', '301', '000', '100', ''):
+            with self.subTest(status=status):
+                result, _, _, _ = run_slack_script(self.ENV, curl=f'cat > /dev/null; printf "{status}"')
+                self.assertEqual(1, result.returncode)
+                self.assertIn(f'::error::Slack answered HTTP {status}', result.stdout)
+        for status in ('200', '204'):
+            with self.subTest(status=status):
+                result, _, _, _ = run_slack_script(self.ENV, curl=f'cat > /dev/null; printf "{status}"')
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_notification_steps_fit_their_limits(self):
+        # timeout bounds the post at 90 seconds; the maintenance steps allow 2 minutes and the
+        # observer job 5 minutes, 60 seconds of it for its lookup.
+        self.assertEqual(['90'], re.findall(r'\btimeout (\d+) curl\b', SLACK_SCRIPT))
+        self.assertLessEqual(90, 2 * 60 - 20)
+        observer = yaml.safe_load((WORKFLOWS / 'demo-run-observer.yml').read_text())['jobs']['observe']
+        self.assertLessEqual(60 + 90, observer['timeout-minutes'] * 60 - 60)
+        self.assertIn('--max-time 20 --retry 3 ', SLACK_SCRIPT)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -377,12 +499,23 @@ class WorkflowTests(unittest.TestCase):
         def webhook_secret_given_to_a_script(candidate):
             step(candidate, 'Reconcile demo components')['env']['SLACK_WEBHOOK'] = '${{ secrets.SLACK_WEBHOOK_URL }}'
 
+        def notification_script_changed(candidate):
+            step(candidate, 'Send detailed Slack notification on failure')['run'] += 'env > "$RUNNER_TEMP/env"\n'
+
+        def notification_given_to_an_action(candidate):
+            step(candidate, 'Send detailed Slack notification on failure')['uses'] = 'example/notify@v1'
+
+        def notification_given_another_variable(candidate):
+            step(candidate, 'Send detailed Slack notification on failure')['env']['BASH_ENV'] = '/tmp/x'
+
         for change in (job_env, job_env_under_another_name, workflow_env, job_container, notification_action,
                        helm_action, checkout_input, unpinned_configuration, script_interpolation, renamed_variable,
                        partial_block, crossed_names, lowercase_job_env, mixed_case_notification_action,
                        lowercase_script_interpolation, lowercase_reference_in_a_holder, name_built_with_format,
                        name_built_with_format_in_a_script, lowercase_index_in_the_notification,
-                       cluster_secret_given_to_another_action, webhook_secret_given_to_a_script):
+                       cluster_secret_given_to_another_action, webhook_secret_given_to_a_script,
+                       notification_script_changed, notification_given_to_an_action,
+                       notification_given_another_variable):
             with self.subTest(change=change.__name__):
                 candidate = copy.deepcopy(workflow)
                 change(candidate)

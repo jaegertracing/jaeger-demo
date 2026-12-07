@@ -48,7 +48,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 - The fingerprint reconciler evidence in `docs/MIGRATION.md` gains its
   follow-up on the `DEMO_DEPLOY_ENGINE` repository variable, which the
   Helmfile-only schedule left unused
-  ([#PR](https://github.com/jaegertracing/jaeger-demo/pull/PR),
+  ([#250](https://github.com/jaegertracing/jaeger-demo/pull/250),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
 ### Removed

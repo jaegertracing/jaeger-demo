@@ -350,8 +350,9 @@ script's own 50-minute wait.
 Every notification is a `run` step that posts with `curl` and `jq` from the
 runner; no workflow pulls an action image to post, so a registry outage cannot
 silence a failed run. The webhook is the repository secret `SLACK_WEBHOOK_URL`,
-and `curl` reads it from standard input. A post is tried four times within about
-90 seconds; a retry after a lost reply can post the same message twice.
+and `curl` reads it from standard input. A post is tried up to four times and
+stops after 90 seconds; only a 2xx answer counts, so a redirect fails the step. A
+retry after a lost reply can post the same message twice.
 
 A run that ends before its job starts, for example while it waits for approval
 or when a newer pending run replaces it, runs no steps and cannot report itself.

@@ -136,9 +136,17 @@ jobs:
           '{channel: "#jaeger-operations", username: "Jaeger CI Bot", icon_emoji: $icon,
             attachments: [{fallback: $title, color: $color, title: $title, text: $text,
                            footer: "Jaeger CI/CD Pipeline", mrkdwn_in: ["text"]}]}' > "$payload"
-        printf 'url = "%s"\n' "$SLACK_WEBHOOK" |
-          curl --config - --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
-            --header 'Content-Type: application/json' --data-binary "@$payload" --output /dev/null
+        # timeout bounds the whole post, retries and any Retry-After wait included.
+        # curl does not follow a redirect, and --fail accepts one, so only a 2xx
+        # answer counts as delivered.
+        status=$(printf 'url = "%s"\n' "$SLACK_WEBHOOK" |
+          timeout 90 curl --config - --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
+            --header 'Content-Type: application/json' --data-binary "@$payload" \
+            --output /dev/null --write-out '%{http_code}')
+        case "$status" in
+          2??) ;;
+          *) echo "::error::Slack answered HTTP $status"; exit 1 ;;
+        esac
 
     - name: Send Slack notification on recovery
       if: always() && steps.alert.outputs.action == 'recovered'
@@ -169,6 +177,14 @@ jobs:
           '{channel: "#jaeger-operations", username: "Jaeger CI Bot", icon_emoji: $icon,
             attachments: [{fallback: $title, color: $color, title: $title, text: $text,
                            footer: "Jaeger CI/CD Pipeline", mrkdwn_in: ["text"]}]}' > "$payload"
-        printf 'url = "%s"\n' "$SLACK_WEBHOOK" |
-          curl --config - --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
-            --header 'Content-Type: application/json' --data-binary "@$payload" --output /dev/null
+        # timeout bounds the whole post, retries and any Retry-After wait included.
+        # curl does not follow a redirect, and --fail accepts one, so only a 2xx
+        # answer counts as delivered.
+        status=$(printf 'url = "%s"\n' "$SLACK_WEBHOOK" |
+          timeout 90 curl --config - --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
+            --header 'Content-Type: application/json' --data-binary "@$payload" \
+            --output /dev/null --write-out '%{http_code}')
+        case "$status" in
+          2??) ;;
+          *) echo "::error::Slack answered HTTP $status"; exit 1 ;;
+        esac

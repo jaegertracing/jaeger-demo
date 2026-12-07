@@ -119,8 +119,12 @@ def oci_credential_violations(workflow):
     return found
 
 
-def run_slack_script(env, curl='cat > "$TEST_DIR/stdin"'):
-    """Run the shared Slack script with a stub curl and return (result, argv, stdin, payload)."""
+def run_slack_script(env, curl='cat > "$TEST_DIR/stdin"; printf 200'):
+    """Run the shared Slack script with stub curl and timeout and return (result, argv, stdin, payload).
+
+    argv holds the timeout stub's arguments, then the curl stub's; the curl stub's body prints
+    the HTTP status that --write-out reports.
+    """
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
         (temp / 'bin').mkdir()
@@ -130,6 +134,9 @@ def run_slack_script(env, curl='cat > "$TEST_DIR/stdin"'):
                         'for arg; do case "$arg" in @*) cp "${arg#@}" "$TEST_DIR/payload";; esac; done\n'
                         + curl + '\n')
         stub.chmod(0o755)
+        limit = temp / 'bin' / 'timeout'
+        limit.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$TEST_DIR/timeout"\nshift\nexec "$@"\n')
+        limit.chmod(0o755)
         full = {'PATH': f'{temp / "bin"}:{os.environ["PATH"]}', 'TEST_DIR': str(temp), 'RUNNER_TEMP': str(temp),
                 **env}
         result = subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', SLACK_SCRIPT],
@@ -137,7 +144,8 @@ def run_slack_script(env, curl='cat > "$TEST_DIR/stdin"'):
 
         def read(name):
             return (temp / name).read_text() if (temp / name).exists() else None
-        return result, read('argv'), read('stdin'), read('payload')
+        argv = None if read('argv') is None else (read('timeout') or '') + read('argv')
+        return result, argv, read('stdin'), read('payload')
 
 
 class SlackNotificationTests(unittest.TestCase):
@@ -173,6 +181,9 @@ class SlackNotificationTests(unittest.TestCase):
                                            'footer': 'Jaeger CI/CD Pipeline', 'mrkdwn_in': ['text']}]},
                          json.loads(payload))
         args = argv.splitlines()
+        # The whole post, retries and Retry-After waits included, is bounded.
+        self.assertEqual(['90', 'curl'], args[:2])
+        self.assertEqual('%{http_code}', args[args.index('--write-out') + 1])
         for flag in ('--fail', '--show-error', '--retry-all-errors'):
             self.assertIn(flag, args)
         self.assertEqual('20', args[args.index('--max-time') + 1])
@@ -194,13 +205,28 @@ class SlackNotificationTests(unittest.TestCase):
         self.assertIn('SLACK_WEBHOOK_URL secret is empty', result.stderr)
         result, argv, _, _ = run_slack_script(self.ENV, curl='cat > /dev/null; exit 22')
         self.assertEqual(22, result.returncode)
+        result, argv, _, _ = run_slack_script(self.ENV, curl='cat > /dev/null; exit 124')
+        self.assertEqual(124, result.returncode)
+
+    def test_only_a_2xx_answer_counts_as_delivered(self):
+        # curl does not follow a redirect and --fail accepts it, so the post never arrived.
+        for status in ('302', '301', '000', '100', ''):
+            with self.subTest(status=status):
+                result, _, _, _ = run_slack_script(self.ENV, curl=f'cat > /dev/null; printf "{status}"')
+                self.assertEqual(1, result.returncode)
+                self.assertIn(f'::error::Slack answered HTTP {status}', result.stdout)
+        for status in ('200', '204'):
+            with self.subTest(status=status):
+                result, _, _, _ = run_slack_script(self.ENV, curl=f'cat > /dev/null; printf "{status}"')
+                self.assertEqual(0, result.returncode, result.stderr)
 
     def test_notification_steps_fit_their_limits(self):
-        # curl may take 4 attempts of 20 seconds and 7 seconds of backoff; the maintenance
-        # steps allow 2 minutes and the observer job 5 minutes, 60 seconds of it for its lookup.
-        self.assertLessEqual(4 * 20 + 1 + 2 + 4, 2 * 60 - 20)
+        # timeout bounds the post at 90 seconds; the maintenance steps allow 2 minutes and the
+        # observer job 5 minutes, 60 seconds of it for its lookup.
+        self.assertEqual(['90'], re.findall(r'\btimeout (\d+) curl\b', SLACK_SCRIPT))
+        self.assertLessEqual(90, 2 * 60 - 20)
         observer = yaml.safe_load((WORKFLOWS / 'demo-run-observer.yml').read_text())['jobs']['observe']
-        self.assertLessEqual(60 + 4 * 20 + 7, observer['timeout-minutes'] * 60 - 60)
+        self.assertLessEqual(60 + 90, observer['timeout-minutes'] * 60 - 60)
         self.assertIn('--max-time 20 --retry 3 ', SLACK_SCRIPT)
 
 

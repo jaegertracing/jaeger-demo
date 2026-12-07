@@ -195,7 +195,9 @@ class RunObserverTests(unittest.TestCase):
                                              ('Complete job', 'success')])]},
             'action image build failed': {'jobs': [job([
                 ('Set up job', 'success'),
-                ("Build container for action use: '/home/runner/work/_actions/o/a/v1/Dockerfile'.", 'failure'),
+                # The runner names the step after the action; "Build container for action use" is
+                # only a log group inside it.
+                ('Build owner/docker-action@v1', 'failure'),
                 ('Run o/a@v1', 'success')], conclusion='failure')]},
             'job containers failed to start': {'jobs': [job([('Set up job', 'success'),
                                                              ('Initialize containers', 'failure'),
@@ -233,12 +235,13 @@ class RunObserverTests(unittest.TestCase):
 
     def test_image_preparation_steps_are_named_as_github_names_them(self):
         pattern = re.compile(LOOKUP['env']['IMAGE_STEPS'])
-        for name in (PULL, 'Pull ubuntu:24.04', 'Initialize containers',
-                     "Build container for action use: '/home/runner/work/_actions/o/a/v1/Dockerfile'."):
+        for name in (PULL, 'Pull ubuntu:24.04', 'Initialize containers', 'Build owner/docker-action@v1',
+                     'Build owner/docker-action'):
             with self.subTest(name=name):
                 self.assertTrue(pattern.search(name))
         for name in ('Set up job', 'Complete job', 'Check the Pull request', 'Build the chart',
-                     'Run Pull request labeler', 'Initialize containers again', 'Post Run actions/checkout@v6'):
+                     'Pull request labeler', 'Build docs/site for review', 'Run Pull request labeler',
+                     'Initialize containers again', 'Post Run actions/checkout@v6'):
             with self.subTest(name=name):
                 self.assertFalse(pattern.search(name))
 

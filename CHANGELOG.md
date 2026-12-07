@@ -13,12 +13,38 @@ A merge is not a production deployment. Deployment evidence and acceptance
 status live in [docs/MIGRATION.md](docs/MIGRATION.md) and the
 [release records](docs/releases.md). **Executor image** marks entries up to
 2026-11-23 whose merge changed a file the in-cluster executor guarded. New entries
-do not carry it: the daily update runs `scripts/demo/deploy.py` directly
-([#95](https://github.com/jaegertracing/jaeger-demo/issues/95)).
+do not carry it: the daily update runs in the deploy workflow's own job, with no
+in-cluster executor ([#95](https://github.com/jaegertracing/jaeger-demo/issues/95)),
+and always with the Helmfile engine, `scripts/demo/helmfile_deploy.py`
+([#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
 Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
+
+## 2026-12-07
+
+### Changed
+
+- Every scheduled deployment now runs the Helmfile engine; the
+  `DEMO_DEPLOY_ENGINE` repository variable is no longer read and can be deleted.
+  The scripts engine (`scripts/demo/deploy.py`) runs only as a manual dispatch or
+  from a shell, deploys the stack and scope the run names, and refuses a
+  scheduled run. It stays the fallback after de-adoption
+  ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
+  fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
+
+### Removed
+
+- The component fingerprint reconciler. Neither engine fingerprints component
+  inputs, selects components by them, or patches the
+  `default/jaeger-demo-deployment-revisions` ConfigMap; the Helmfile engine no
+  longer reads or requires it, and only the scripts engine's reviewed handover
+  still checks that it exists. The `fingerprints` field leaves the deploy
+  record. The ConfigMap itself stays in the cluster until its separately
+  approved retirement; do not delete it
+  ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
+  fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
 ## 2026-12-06
 

@@ -3,7 +3,7 @@
 
 # Helmfile application releases
 
-`helmfile.yaml` describes the six existing application releases. The deploy workflow uses the extracted scripts unless its [Helmfile engine](releases.md#helmfile-engine) is selected, which applies this state through `.helmfile-locked.yaml`. The commands below render public configuration for review.
+`helmfile.yaml` describes the six existing application releases. Every scheduled deploy run uses the [Helmfile engine](releases.md#helmfile-engine), which applies this state through `.helmfile-locked.yaml`; a manual run uses it too unless it sets `engine=scripts`, which runs the extracted scripts. The commands below render public configuration for review.
 
 | Stack and component | Helm release | Prerequisites for the component |
 | --- | --- | --- |

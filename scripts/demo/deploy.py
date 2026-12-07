@@ -3,15 +3,19 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reconcile independently deployed demo components.
+"""Deploy the demo components a manual run names, with the stack scripts.
 
-The workflows that change the cluster share one concurrency group, so one
-reconciliation runs at a time. Once the Helmfile engine owns a namespace's
-supplemental objects through a demo-resources companion release, this engine
-refuses to run (docs/releases.md, "The engine switch").
+This is the scripts engine: the fallback for a manual dispatch or an operator shell after
+de-adoption. Scheduled runs use the Helmfile engine (scripts/demo/helmfile_deploy.py). Once
+that engine owns a namespace's supplemental objects through a demo-resources companion
+release, this engine refuses to run (docs/releases.md, "The engine switch").
+
+It keeps no state and never writes the retained
+default/jaeger-demo-deployment-revisions ConfigMap, which the removed fingerprint
+reconciler used to select components. Only the reviewed handover (handover.py) reads
+it, to check that it exists.
 """
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,29 +28,13 @@ import release_phases
 
 
 ROOT = Path(__file__).resolve().parents[2]
-STATE = "jaeger-demo-deployment-revisions"
+# Each component's stack and the deploy scope its stack script takes, in deployment order.
 COMPONENTS = {
-    "opensearch": ("otel", "opensearch", [
-        "opensearch-values.yaml", "opensearch-dashboard-values.yaml",
-    ]),
-    "otel-jaeger": ("otel", "jaeger", [
-        "jaeger-values.yaml", "jaeger-config.yaml", "jaeger-query-service.yaml",
-        "load-generator.yaml", "../trace-generator/generate_traces.py",
-        "ingress/ingress-jaeger.yaml", "ingress/ingress-opensearch.yaml",
-        "ingress/ingress-otel-demo.yaml", "../shared/ui-config.json",
-    ]),
-    "otel-demo": ("otel", "otel-demo", ["otel-demo-values.yaml"]),
-    "oci-jaeger": ("oci", "jaeger", [
-        "jaeger-values.yaml", "config.yaml", "../shared/ui-config.json", "ingress.yaml",
-        "load-generator/load-generator.yaml", "../trace-generator/generate_traces.py",
-    ]),
-    "oci-monitoring": ("oci", "monitoring", ["monitoring-values.yaml", "prometheus-svc.yaml"]),
-}
-CHART_PINS = {
-    "opensearch": ("OPENSEARCH_CHART_VERSION", "OPENSEARCH_DASHBOARDS_CHART_VERSION"),
-    "otel-demo": ("OTEL_DEMO_CHART_VERSION",),
-    "oci-monitoring": ("PROMETHEUS_STACK_CHART_VERSION",),
-    "otel-jaeger": ("HOTROD_IMAGE_TAG",),
+    "opensearch": ("otel", "opensearch"),
+    "otel-jaeger": ("otel", "jaeger"),
+    "otel-demo": ("otel", "otel-demo"),
+    "oci-jaeger": ("oci", "jaeger"),
+    "oci-monitoring": ("oci", "monitoring"),
 }
 PIN_LINE = re.compile(r'^([A-Z][A-Z0-9_]*_CHART_VERSION|HOTROD_IMAGE_TAG)="([^"\n]+)"$', re.MULTILINE)
 
@@ -55,33 +43,16 @@ def run(args, **kwargs):
     return subprocess.run(args, check=True, text=True, **kwargs)
 
 
-def fingerprint(component, root=ROOT):
-    stack, scope, files = COMPONENTS[component]
-    directory = root / "examples" / ("otel-demo" if stack == "otel" else "oci")
-    script = (directory / "deploy-all.sh").read_text()
-    pins = dict(PIN_LINE.findall(script))
-    inputs = [PIN_LINE.sub(lambda m: m[1] + '="<component pin>"', script)]
-    inputs += [name + "=" + pins[name] for name in CHART_PINS.get(component, ())]
-    inputs += [name + "\n" + (directory / name).read_text() for name in files]
-    if scope == "jaeger":
-        inputs.append((root / "scripts/demo/jaeger-chart.sh").read_text())
-    return hashlib.sha256("\0".join(inputs).encode()).hexdigest()
-
-
-def selected_components(event, stack, scope, mode, previous, desired):
-    if event == "workflow_dispatch":
-        return [name for name, (target, part, _) in COMPONENTS.items()
-                if stack in (target, "all") and (mode == "clean" or scope == "all" or scope == part)]
-    return [name for name in COMPONENTS if previous.get(name) != desired[name]
-            or (event == "schedule" and COMPONENTS[name][1] == "jaeger")]
+def selected_components(stack, scope, mode):
+    """The components a manual run names: every component of the stack, or the one with that scope."""
+    return [name for name, (target, part) in COMPONENTS.items()
+            if stack in (target, "all") and (mode == "clean" or scope == "all" or scope == part)]
 
 
 def resolve_snapshots(env):
     # The resolver exports through GITHUB_ENV, which a child cannot apply to us.
     with tempfile.NamedTemporaryFile(mode="r+") as output:
         resolver_env = dict(env, GITHUB_ENV=output.name)
-        if env.get("GITHUB_EVENT_NAME") == "push":
-            resolver_env["GITHUB_EVENT_NAME"] = "schedule"
         run(["bash", str(ROOT / "scripts/utils/resolve-demo-snapshot-tags.sh")], env=resolver_env)
         for line in output:
             key, value = line.strip().split("=", 1)
@@ -90,7 +61,7 @@ def resolve_snapshots(env):
 
 
 class ScheduledReleaseError(RuntimeError):
-    """A selected release cannot be upgraded in place."""
+    """The OpenSearch data claim cannot be identified or is not bound, which the Helmfile checks require."""
 
 
 class CompanionReleaseError(ValueError):
@@ -144,26 +115,6 @@ def refuse_companion_releases(env):
         raise CompanionReleaseError(message)
 
 
-def check_scheduled_releases(component):
-    # Check each selected release before attempting an in-place upgrade.
-    releases = {
-        "opensearch": ("opensearch", ("opensearch", "opensearch-dashboards")),
-        "otel-jaeger": ("jaeger", ("jaeger",)),
-        "otel-demo": ("otel-demo", ("otel-demo",)),
-        "oci-jaeger": ("default", ("jaeger",)),
-        "oci-monitoring": ("default", ("prometheus",)),
-    }
-    namespace, names = releases[component]
-    for name in names:
-        result = run(["helm", "status", name, "--namespace", namespace, "-o", "json"], capture_output=True)
-        release = json.loads(result.stdout)
-        status = release["info"]["status"]
-        # Non-atomic chart upgrades may leave a failed release to repair in
-        # place. Neither Jaeger path may reinstall or replace a failed release.
-        if status != "deployed" and not (status == "failed" and name != "jaeger"):
-            raise ScheduledReleaseError(f"Cannot schedule {namespace}/{name} with Helm status {status}")
-
-
 def opensearch_data_binding(get=None):
     def read_object(kind, name):
         return json.loads(run(["kubectl", "-n", "opensearch", "get", kind, name, "-o", "json"],
@@ -187,22 +138,13 @@ def opensearch_data_binding(get=None):
 
 
 def deploy_component(component, env):
-    stack, scope, _ = COMPONENTS[component]
+    stack, scope = COMPONENTS[component]
     directory = ROOT / "examples" / ("otel-demo" if stack == "otel" else "oci")
     child_env = dict(env, JAEGER_DEMO_STACK=stack, JAEGER_DEMO_DEPLOY_SCOPE=scope,
                      JAEGER_OTEL_DEMO_DEPLOY_SCOPE=scope)
     mode = env.get("JAEGER_DEMO_DEPLOY_MODE", "upgrade")
-    if env.get("GITHUB_EVENT_NAME") == "schedule":
-        check_scheduled_releases(component)
-    binding = None
-    if scope == "opensearch" and mode == "upgrade" and env.get("GITHUB_EVENT_NAME") == "schedule":
-        # Generated traces are disposable, so no upgrade takes a backup. An unattended
-        # upgrade must still leave the data claim and its volume where they were.
-        binding = opensearch_data_binding()
     run(["bash", str(directory / "deploy-all.sh"), mode], env=child_env)
     if scope == "opensearch":
-        if binding is not None and opensearch_data_binding() != binding:
-            raise ScheduledReleaseError("OpenSearch data PVC or bound PV changed during the scheduled upgrade")
         pins = dict(PIN_LINE.findall((directory / "deploy-all.sh").read_text()))
         run(["python3", str(ROOT / "scripts/demo/verify_trace.py"), pins["OPENSEARCH_CHART_VERSION"],
              pins["OPENSEARCH_DASHBOARDS_CHART_VERSION"]], env=child_env)
@@ -210,10 +152,11 @@ def deploy_component(component, env):
 
 def reconcile(env, root=ROOT):
     event = env.get("GITHUB_EVENT_NAME", "workflow_dispatch")
-    if event not in ("push", "schedule", "workflow_dispatch"):
-        raise ValueError("Unsupported demo deployment event")
-    if event != "workflow_dispatch" and env.get("GITHUB_REF") != "refs/heads/main":
-        raise ValueError("Automatic demo deployment requires main")
+    if event != "workflow_dispatch":
+        # No fingerprint selects components any more, so nothing here can decide what an
+        # unattended run deploys. The workflow gives a scheduled run the Helmfile engine.
+        raise ValueError("The scripts engine runs only as a manual dispatch or from a shell; "
+                         "scheduled runs use the Helmfile engine")
     mode = env.get("JAEGER_DEMO_DEPLOY_MODE", "upgrade")
     stack = env.get("JAEGER_DEMO_STACK", "oci")
     scope = env.get("JAEGER_OTEL_DEMO_DEPLOY_SCOPE", "jaeger")
@@ -225,13 +168,9 @@ def reconcile(env, root=ROOT):
         # would uninstall what they can delete and then fail to reinstall. A clean
         # reinstall is an administrator action from a shell (docs/deployer-access.md).
         raise ValueError("A clean reinstall cannot run in GitHub Actions; an administrator runs it from a shell")
-    if event != "workflow_dispatch" and mode != "upgrade":
-        raise ValueError("Automatic demo deployments must use upgrade mode")
-    if event == "schedule":
-        handover.check_helm_context(env)
-    # Every route below writes: the clean reinstall, each stack script and the revision record.
+    # Every route below writes: the clean reinstall and each stack script.
     refuse_companion_releases(env)
-    if event == "workflow_dispatch" and mode == "clean":
+    if mode == "clean":
         # Clean is an explicit whole-stack operation, not a per-component loop.
         resolve_snapshots(env)
         for target in ("oci", "otel"):
@@ -241,15 +180,8 @@ def reconcile(env, root=ROOT):
                 run(["bash", str(directory / "deploy-all.sh"), "clean"], env=child)
         return 0
 
-    result = run(["kubectl", "-n", "default", "get", "configmap", STATE,
-                  "--ignore-not-found", "-o", "json"], capture_output=True)
-    if event == "schedule" and not result.stdout.strip():
-        raise ValueError("Scheduled upgrades require the existing deployment revision ConfigMap")
-    state_exists = bool(result.stdout.strip())
-    previous = json.loads(result.stdout).get("data", {}) if state_exists else {}
-    desired = {name: fingerprint(name, root) for name in COMPONENTS}
-    selected = selected_components(event, stack, scope, mode, previous, desired)
-    if event == "workflow_dispatch" and not selected:
+    selected = selected_components(stack, scope, mode)
+    if not selected:
         raise ValueError("Invalid scope for selected demo stack")
     if reviewed_handover:
         if selected != [stack + "-jaeger"]:
@@ -274,23 +206,8 @@ def reconcile(env, root=ROOT):
                 snapshots_resolved = True
             print(f"::group::Deploy {name}", flush=True)
             deploy_component(name, env)
-            # Write one key at a time, so a concurrent or earlier writer's other
-            # keys and the object's annotations are never replaced.
-            patch = ["kubectl", "-n", "default", "patch", "configmap", STATE, "--type=merge", "-p",
-                     json.dumps({"data": {name: desired[name]}})]
-            if state_exists:
-                run(patch)
-            else:
-                # Only a first manual install reaches this; a scheduled run requires the record above.
-                try:
-                    run(["kubectl", "-n", "default", "create", "configmap", STATE,
-                         "--from-literal=" + name + "=" + desired[name]])
-                except subprocess.CalledProcessError:
-                    # Something created the record since it was read. Patching its key is still correct.
-                    run(patch)
-                state_exists = True
             print(f"{name}: deployed successfully", flush=True)
-        except (subprocess.CalledProcessError, ScheduledReleaseError) as error:
+        except subprocess.CalledProcessError as error:
             print(f"::error::{name}: {error}", flush=True)
             failures.append(name)
         finally:
@@ -298,7 +215,7 @@ def reconcile(env, root=ROOT):
     summary = "\n".join(f"- {name}: {'FAILED' if name in failures else 'deployed'}" for name in selected)
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-            output.write("## Demo deployments\n\n" + (summary or "No component changes.") + "\n")
+            output.write("## Demo deployments\n\n" + summary + "\n")
     return int(bool(failures))
 
 

@@ -62,7 +62,9 @@ class HandoverTests(unittest.TestCase):
                 self.assertEqual(count, len(objects))
                 self.assertTrue(all(call[0] == "kubectl" and call[3] == "get" for call in objects))
                 self.assertTrue(all(call[-2:] == ["-o", "name"] for call in objects))
-                self.assertIn(["kubectl", "-n", "default", "get", "configmap", handover.STATE, "-o", "name"], objects)
+                # The retained revision ConfigMap (#204) is only checked to exist: one named get, no write.
+                self.assertEqual([["kubectl", "-n", "default", "get", "configmap", handover.STATE, "-o", "name"]],
+                                 [call for call in calls if handover.STATE in call])
                 self.assertIn(["kubectl", "-n", namespace, "get", "deployment", "trace-generator", "-o", "name"], objects)
                 if stack == "otel":
                     for ns, name in (("opensearch", "opensearch-demo-ingress"), ("otel-demo", "otel-demo-ingress")):

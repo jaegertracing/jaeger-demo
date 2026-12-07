@@ -63,7 +63,7 @@ revision of a release as the Secret `sh.helm.release.v1.<release>.v<N>` in the
 release's namespace, so the inventory holds history records for all ten releases.
 `HELMFILE_COMMANDS` in `scripts/demo/deployer_access.py` lists what each command of
 the path asks of those records. Each row applies in all four release namespaces.
-The scheduled identity runs the Helmfile engine once `DEMO_DEPLOY_ENGINE=helmfile`,
+Every scheduled run takes the Helmfile engine,
 so both identities need every row except the first companion install, which is a
 manual dispatch only: the deploy driver of [#73](https://github.com/jaegertracing/jaeger-demo/issues/73) refuses it on a schedule, so `check`
 requires it of the manual identity alone. The scheduled identity's other rows
@@ -459,8 +459,8 @@ resource and namespace, and the release history must not change. This shows that
 the role does not let Helm start such a change. It does not run one.
 
 The rehearsal runs `deploy-all.sh`, not `deploy.py`. What `deploy.py` itself
-calls, such as its `helm status` checks, is covered only by the access reviews of
-`check`, except for its release reads and its revision ConfigMap read and patch,
+calls is covered only by the access reviews of
+`check`, except for its release reads,
 which the runbook rehearsal of the `operations` job runs as the deployer (below).
 This job does not run `helmfile apply` or
 `sync` or the first companion install. The release phase and companion adoption
@@ -471,8 +471,7 @@ ignores is not caught there. The `operations` job runs the Helmfile
 engine, `helmfile_deploy.py`, on its own kind cluster as a user bound to this role:
 `helm list` per namespace, `helm history`, the per-release Helmfile apply and sync,
 the companion object reads, drift gate and first install, the live-mode diff gate,
-the running image check, the
-fingerprint patches, the live image reads through `kubectl proxy`, and the
+the running image check, the live image reads through `kubectl proxy`, and the
 rollout, OpenSearch claim and Certificate checks, on synthetic application charts,
 fixture workloads and the real `demo-resources` chart. Only the registry lookup,
 the public health checks and the trace write are stubbed there. On a second cluster
@@ -485,8 +484,10 @@ delete of the OpenSearch StatefulSet with orphan propagation, and the release
 record deletes of de-adoption, one Secret at a time by name. As that user it also
 runs `deploy.reconcile`, the scripts engine, with the stack script replaced by a
 stub: the `helm list` and `helm history` reads of its companion guard, its
-refusal while a companion release exists, and after de-adoption the revision
-ConfigMap read and patch. These need no rule
+refusal while a companion release exists, and after de-adoption a run that keeps
+no state. The rehearsals also require the retained
+`default/jaeger-demo-deployment-revisions` ConfigMap to be untouched by every run
+([#204](https://github.com/jaegertracing/jaeger-demo/issues/204)). These need no rule
 beyond the ones above; `HELMFILE_COMMANDS` does not list them because no workflow
 runs them. The runbook's administrator steps that it runs (`check --user`, and
 reading events and Certificates in `default`) use the administrator's kubeconfig

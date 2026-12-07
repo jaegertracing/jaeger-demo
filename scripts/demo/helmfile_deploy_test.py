@@ -20,7 +20,6 @@ import yaml
 
 import companion_ownership
 import companion_values
-import deploy
 import helmfile_deploy as hd
 import release_phases
 import runbook_blocks
@@ -61,14 +60,14 @@ def companion_object(ns, kind, name, owned=True):
 class Cluster:
     """A fake runner holding Helm releases. helmfile apply changes only the releases in `changes`."""
 
-    def __init__(self, statuses=None, changes=(), state=True):
+    def __init__(self, statuses=None, changes=()):
         self.releases = {key: {"revision": 4, "status": "deployed", "chart": "c-1"} for key in APPLICATIONS + COMPANIONS}
         for key, status in (statuses or {}).items():
             if status is None:
                 del self.releases[key]
             else:
                 self.releases[key]["status"] = status
-        self.changes, self.state, self.calls = set(changes), state, []
+        self.changes, self.calls = set(changes), []
         # The key names of the Secrets an administrator created outside the releases.
         self.secrets = {(release.split("/")[0], name): list(keys)
                         for release, secrets in hd.REQUIRED_SECRETS.items() for name, keys in secrets}
@@ -119,8 +118,6 @@ class Cluster:
             if method == "sync" or key in self.changes or rel["status"] != "deployed":
                 rel.update(revision=rel["revision"] + 1, status="failed" if key in self.stuck else "deployed")
             return done(args)
-        if args[:6] == ["kubectl", "-n", "default", "get", "configmap", deploy.STATE]:
-            return done(args, json.dumps({"data": {}}) if self.state else "")
         if args[:2] == ["kubectl", "-n"] and args[3:5] == ["get", "secret"]:
             assert args[6:] == ["--ignore-not-found", "-o", hd.KEY_NAMES], args
             return done(args, "".join(key + "\n" for key in self.secrets.get((args[2], args[5]), [])))
@@ -131,7 +128,7 @@ class Cluster:
 
     def writes(self):
         return [c for c in self.calls if (c[0] == "helmfile" and "diff" not in c) or c[:2] == ["helm", "install"]
-                or (c[0] == "kubectl" and ("patch" in c or "restart" in c))]
+                or (c[0] == "kubectl" and {"patch", "restart", "create", "apply", "replace", "delete"} & set(c))]
 
     def cluster_calls(self):
         return [c for c in self.calls if c[0] in ("kubectl", "helm") or (c[0] == "helmfile" and "template" not in c)]
@@ -355,11 +352,30 @@ class DriverTest(unittest.TestCase):
         (self.root / "helmfile/images.yaml").write_text("mode: tags\n")
         self.assert_refused("must set mode")
 
-    def test_a_missing_state_configmap_refuses_before_any_write(self):
-        cluster = Cluster(state=False)
-        with self.assertRaisesRegex(ValueError, "existing jaeger-demo-deployment-revisions"):
-            self.reconcile(cluster)
-        self.assertEqual([], cluster.writes())
+    def test_no_run_reads_or_writes_the_retained_revision_configmap(self):
+        # The fingerprint reconciler's record stays in the cluster until its separately approved
+        # retirement. This engine does not require it, read it or write it, on any operation.
+        def named(cluster):
+            return [c for c in cluster.calls if any("jaeger-demo-deployment-revisions" in str(arg) for arg in c)]
+
+        cluster = Cluster()
+        record = self.reconcile(cluster)
+        self.assertEqual("succeeded", record["outcome"])
+        self.assertEqual(([], []), (named(cluster), [c for c in cluster.writes() if c[0] == "kubectl"]))
+        self.assertNotIn("fingerprints", record)
+        self.digest()
+        cluster = Cluster(changes={"default/jaeger", "jaeger/jaeger"})
+        record = self.reconcile(cluster, GITHUB_EVENT_NAME="schedule", EXPECTED_CONFIG_SHA="")
+        self.assertEqual(["oci", "otel"], record["verifiedStacks"])
+        self.assertEqual(([], []), (named(cluster), [c for c in cluster.writes() if c[0] == "kubectl"]))
+        self.assertNotIn("fingerprints", record)
+        cluster = Cluster()
+        with self.assertRaises(RuntimeError):
+            self.reconcile(cluster, Checks(fail={"otel"}))
+        self.assertEqual(([], []), (named(cluster), [c for c in cluster.writes() if c[0] == "kubectl"]))
+        self.assertNotIn("fingerprints", self.record())
+        self.assertNotIn("jaeger-demo-deployment-revisions", (ROOT / "scripts/demo/helmfile_deploy.py").read_text())
+        self.assertNotIn("fingerprints", hd.FAILURES)
 
     def test_a_missing_referenced_secret_refuses_before_any_write(self):
         for label, keys in (("absent", None), ("without its key", ["other"])):
@@ -582,7 +598,7 @@ class DriverTest(unittest.TestCase):
             self.reconcile(cluster, Checks(fail={"oci"}))
         otel = [c for c in cluster.calls if c[0] == "helmfile" and not c[c.index("-l") + 1].startswith("namespace=default,")]
         self.assertEqual([], otel)
-        # No kubectl write at all: nothing restarts a generator, and a failed stack records no fingerprint.
+        # No kubectl write at all: nothing restarts a generator, and no engine state is recorded.
         self.assertEqual([], [c for c in cluster.writes() if c[0] == "kubectl"])
         self.assertEqual([("prepare", ("oci", "otel")), ("verify", "oci")], self.checks.calls)
         record = self.record()
@@ -597,24 +613,19 @@ class DriverTest(unittest.TestCase):
         self.assertEqual([(5, "apply"), (None, None)], [(r["revisionAfter"], r["method"]) for r in record["releases"]
                                                         if r["id"] in ("default/jaeger", "jaeger/jaeger")])
 
-    def test_fingerprints_are_patched_one_key_at_a_time_per_verified_stack(self):
+    def test_each_stack_is_recorded_as_verified_with_the_bound_its_checks_started_at(self):
         cluster = Cluster()
         with self.assertRaises(RuntimeError):
             self.reconcile(cluster, Checks(fail={"otel"}))
-        patches = [json.loads(c[-1]) for c in cluster.calls if c[:4] == ["kubectl", "-n", "default", "patch"]]
-        self.assertEqual([{"data": {name: deploy.fingerprint(name, self.root)}} for name in ("oci-jaeger", "oci-monitoring")],
-                         patches)
-        self.assertEqual(["oci-jaeger", "oci-monitoring"], self.record()["fingerprints"])
+        # OCI passed before OTel failed, and the record says so.
+        self.assertEqual(["oci"], self.record()["verifiedStacks"])
         # Each stack's bound is taken when its own checks start, OCI before OTel, and is kept on failure.
         bounds = self.record()["evidenceSince"]
         self.assertEqual(["oci", "otel"], list(bounds))
         self.assertEqual({stack: at.isoformat() for stack, at in self.checks.since.items()}, bounds)
         self.assertLessEqual(self.checks.since["oci"], self.checks.since["otel"])
         cluster = Cluster()
-        self.reconcile(cluster)
-        patched = [list(json.loads(c[-1])["data"]) for c in cluster.calls if c[:4] == ["kubectl", "-n", "default", "patch"]]
-        self.assertEqual([[name] for name in ("oci-jaeger", "oci-monitoring", "opensearch", "otel-jaeger", "otel-demo")],
-                         patched)
+        self.assertEqual(["oci", "otel"], self.reconcile(cluster)["verifiedStacks"])
 
     def test_no_apply_restarts_a_generator_in_either_image_mode(self):
         # The generator rolls with its companion release when its script checksum changes
@@ -667,7 +678,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(("absent", None, 1, True), (record["releases"][0]["statusBefore"], record["releases"][0]["revisionBefore"],
                                                      record["releases"][0]["revisionAfter"], record["releases"][0]["changed"]))
         self.assertEqual(["oci", "otel"], record["verifiedStacks"])
-        self.assertEqual([], record["fingerprints"])
+        self.assertNotIn("fingerprints", record)
         values = json.loads((self.root / hd.WORK / "companion-jaeger.json").read_text())
         self.assertEqual({"trace-script", "trace-generator", "jaeger-demo-ingress", "jaeger-query-clusterip"},
                          {o["metadata"]["name"] for o in values["objects"]})

@@ -40,6 +40,7 @@ import companion_values  # noqa: E402
 import deploy  # noqa: E402
 import deployer_access  # noqa: E402
 import deployer_kubeconfig  # noqa: E402
+import handover  # noqa: E402
 import helmfile_deploy  # noqa: E402
 import release_phases  # noqa: E402
 
@@ -228,7 +229,7 @@ def commit(root, message="fixture"):
 
 
 def fixture_root(work, mode="digest"):
-    """The configuration root: the real chart, companion sources and fingerprint inputs, and a fixture
+    """The configuration root: the real chart, companion sources and example inputs, and a fixture
     state of six releases on one local chart. Returns the root and its first commit."""
     root = work / "root"
     root.mkdir()
@@ -265,9 +266,10 @@ def exercise(cfg, context):
     subprocess.run(ctl + ["apply", "-f", str(deployer_access.ROLES)], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(ctl + ["apply", "-f", "-"], input=json.dumps(deployer_access.bindings(USER)).encode(),
                    check=True, stdout=subprocess.DEVNULL)
-    # The script engine's fingerprint record exists in production before any Helmfile run.
-    subprocess.run(ctl + ["-n", "default", "create", "configmap", deploy.STATE,
-                          *[f"--from-literal={name}=stale" for name in deploy.COMPONENTS]], check=True, stdout=subprocess.DEVNULL)
+    # The removed fingerprint reconciler's record stays in production until its separately
+    # approved retirement. No run below may read, change or remove it.
+    subprocess.run(ctl + ["-n", "default", "create", "configmap", handover.STATE,
+                          *[f"--from-literal={name}=retained" for name in deploy.COMPONENTS]], check=True, stdout=subprocess.DEVNULL)
     # The Secrets an administrator creates outside the releases, which the engine requires before a write.
     for release, secrets in helmfile_deploy.REQUIRED_SECRETS.items():
         for name, keys in secrets:
@@ -299,9 +301,12 @@ def exercise(cfg, context):
             "MAIN_SHA": "0" * 40}
 
     commands = []
+    named = []
 
     def run(args, **kwargs):
         commands.append([str(a) for a in args])
+        if any(handover.STATE in arg for arg in commands[-1]):
+            named.append(commands[-1])
         return helmfile_deploy.run_command(args, **kwargs)
 
     def writes():
@@ -362,9 +367,13 @@ def exercise(cfg, context):
     def upgrades():
         return [line.split() for line in helm_log.read_text().splitlines() if line.startswith("upgrade ")]
 
-    def fingerprints():
-        data = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "configmap", deploy.STATE, "-o", "json"]))["data"]
-        return {name: data[name] for name in deploy.COMPONENTS}
+    def retained():
+        """The retained revision ConfigMap as the administrator reads it: identity, version and data."""
+        live = json.loads(subprocess.check_output(ctl + ["-n", "default", "get", "configmap", handover.STATE, "-o", "json"]))
+        return live["metadata"]["uid"], live["metadata"]["resourceVersion"], live["data"]
+
+    untouched = retained()
+    assert untouched[2] == dict.fromkeys(deploy.COMPONENTS, "retained"), untouched
 
     # Seed: the six applications as production holds them, installed once by the deployer.
     images("1" * 40)
@@ -443,7 +452,7 @@ def exercise(cfg, context):
         entry, = record["releases"]
         assert (entry["id"], entry["method"], entry["statusBefore"], entry["revisionAfter"], entry["statusAfter"]) == \
             (ns + "/demo-resources", "install", "absent", 1, "deployed"), entry
-        assert not [c for c in commands if c[0] == "helmfile"] and record["fingerprints"] == []
+        assert not [c for c in commands if c[0] == "helmfile"] and "fingerprints" not in record
         install, = [c for c in commands if c[:2] == ["helm", "install"]]
         assert "--take-ownership" not in install and "--rollback-on-failure=false" in install
         assert not [c for c in commands if "restart" in c] and "generatorRestarts" not in record
@@ -452,7 +461,7 @@ def exercise(cfg, context):
         assert record["verifiedStacks"] == expected and [c for _, c in checks.calls[1:]] == expected, checks.calls
     again = refused("not absent", HELMFILE_OPERATION="install-companion", COMPANION_NAMESPACE="jaeger")
     assert again["outcome"] == "refused" and not writes()
-    assert fingerprints() == dict.fromkeys(deploy.COMPONENTS, "stale")
+    assert retained() == untouched, "A companion install changed the retained revision ConfigMap"
     seeded = revisions()
     assert seeded == {**initial, **dict.fromkeys(COMPANIONS, (1, "deployed"))}, seeded
 
@@ -472,7 +481,7 @@ def exercise(cfg, context):
     assert generator_templates() == generators, "A no-op apply changed a trace generator"
     assert all(template["metadata"]["annotations"][companion_values.CHECKSUM] == companion_values.script_checksum(ns)
                for ns, (_, template) in generators.items()), generators
-    assert fingerprints() == {name: deploy.fingerprint(name, root) for name in deploy.COMPONENTS}
+    assert "fingerprints" not in record and retained() == untouched, "An apply changed the retained revision ConfigMap"
     assert "| default/jaeger | deployed | 1 | apply | 1 | no |" in summary.read_text()
 
     # 2. A failed release with an empty diff is retried with sync. Helmfile 1.8.4 maps a release's
@@ -519,8 +528,6 @@ def exercise(cfg, context):
     # 4. Failed OCI verification stops before OTel. A new image changes both Jaeger releases; only
     # default/jaeger is applied, alone although it needs default/prometheus.
     images("2" * 40)
-    subprocess.run(ctl + ["-n", "default", "patch", "configmap", deploy.STATE, "--type=merge", "-p",
-                          json.dumps({"data": dict.fromkeys(deploy.COMPONENTS, "stale")})], check=True, stdout=subprocess.DEVNULL)
     checks.fail = {"oci"}
     try:
         reconcile()
@@ -537,7 +544,7 @@ def exercise(cfg, context):
     assert [line[2] + "/" + line[line.index("--namespace") + 1] for line in upgrades()] == ["jaeger/default"]
     after = revisions()
     assert after["default/jaeger"] == (2, "deployed") and after["jaeger/jaeger"] == (2, "deployed")
-    assert fingerprints() == dict.fromkeys(deploy.COMPONENTS, "stale"), "A failed stack recorded fingerprints"
+    assert retained() == untouched, "A failed run changed the retained revision ConfigMap"
     record = reconcile()
     assert record["outcome"] == "succeeded" and record["verifiedStacks"] == ["oci", "otel"]
     assert [r["id"] for r in record["releases"] if r["changed"]] == ["jaeger/jaeger"]
@@ -746,11 +753,16 @@ def exercise(cfg, context):
     assert generator_rollout() == (rolled, after), "A second apply of the same script rolled the generator again"
     assert revisions()["default/demo-resources"] == revision
 
+    # Across every run and command above, as the deployer: none named the retained ConfigMap, and the
+    # object is the one the fixture created, at the same version and with the same data.
+    assert not named, named
+    assert retained() == untouched, "A run changed the retained revision ConfigMap"
+
     print(json.dumps({"ranAsDeployer": True, "companionsInstalledByPlainHelmInstall": 4, "noOpNewRevisions": 0,
                       "noOpVerifiedStacks": ["oci", "otel"], "failedEmptyDiffSynced": True,
                       "atomicMapsToRollbackOnFailure": True, "pendingBlockedBeforeAnyWrite": True,
                       "ociFailureStoppedBeforeOTel": True, "selectorWithNeedsAppliedAlone": True,
-                      "incompatibleImageStoppedBeforeClusterAccess": True, "fingerprintsPatchedOnlyWhenVerified": True,
+                      "incompatibleImageStoppedBeforeClusterAccess": True, "retainedRevisionConfigMapUntouched": True,
                       "missingOrUnadoptedCompanionObjectRefused": True, "lookupSecretStableOnNoOp": True,
                       "liveImagesReadAsDeployer": True, "productionChecksOnKind": True,
                       "changedGeneratorTemplateRefusedInstall": True, "changedValueRefusedLiveApply": True,

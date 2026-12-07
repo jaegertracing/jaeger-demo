@@ -10,11 +10,11 @@ product releases and integration tests remain in
 
 The daily 13:00 UTC job covers both Jaeger stacks, OpenSearch and Dashboards,
 the OTel sample application, and OCI monitoring. It runs the same workflow job
-and [deploy.py](scripts/demo/deploy.py) as a manual deployment, without a
-reviewer, and only while the `DEMO_SCHEDULE_ENABLED` repository variable is
-`true`. It runs the Helmfile engine instead only while the `DEMO_DEPLOY_ENGINE`
-repository variable is `helmfile`, and `deploy.py` refuses to run once a
-`demo-resources` companion release is installed. For current migration status and handover evidence, see
+as a manual deployment, without a reviewer, always with the Helmfile engine
+([helmfile_deploy.py](scripts/demo/helmfile_deploy.py)), and only while the
+`DEMO_SCHEDULE_ENABLED` repository variable is `true`. The scripts engine
+([deploy.py](scripts/demo/deploy.py)) runs only as a manual deployment and
+refuses to run once a `demo-resources` companion release is installed. For current migration status and handover evidence, see
 [docs/MIGRATION.md](docs/MIGRATION.md). Schedule activation is tracked in the
 [handover runbook](docs/cutover.md#review-scheduled-scope).
 
@@ -136,15 +136,16 @@ flowchart TB
     oci ~~~ otel
 ```
 
-The deployment workflow uses [scripts/demo/deploy.py](scripts/demo/deploy.py) to
-select changed components and invoke the stack scripts. The same job can instead run
-the Helmfile engine, [scripts/demo/helmfile_deploy.py](scripts/demo/helmfile_deploy.py),
-which reconciles all ten Helmfile releases, OCI before OTel. A scheduled run
-selects it only while the `DEMO_DEPLOY_ENGINE` repository variable is `helmfile`.
-A manual run selects it unless its `engine` input is set to `scripts`
-([Helmfile engine](docs/releases.md#helmfile-engine)). Once Helmfile owns a
-namespace's supplemental objects through a `demo-resources` companion release,
-`deploy.py` refuses to run, before any write, and names the namespace
+The deployment workflow has two engines. The Helmfile engine,
+[scripts/demo/helmfile_deploy.py](scripts/demo/helmfile_deploy.py), reconciles all
+ten Helmfile releases, OCI before OTel. Every scheduled run uses it, and so does a
+manual run unless its `engine` input is set to `scripts`
+([Helmfile engine](docs/releases.md#helmfile-engine)). The scripts engine,
+[scripts/demo/deploy.py](scripts/demo/deploy.py), invokes the stack scripts for the
+stack and scope a manual run names. It keeps no state, and it refuses a scheduled
+run. Once Helmfile owns a namespace's supplemental objects through a
+`demo-resources` companion release, `deploy.py` refuses to run, before any write,
+and names the namespace
 ([the engine switch](docs/releases.md#the-engine-switch)). The snapshot resolver
 selects Jaeger and HotROD images independently from upstream core commits. This
 repository's commit identifies configuration, never a product image.
@@ -172,28 +173,23 @@ flowchart TB
         schedule["schedule, 13:00 UTC<br/>while DEMO_SCHEDULE_ENABLED is true"] --> scheduled_env["Environment demo-scheduled<br/>no reviewer"]
         apply_env --> access["deployer_access.py check --self<br/>against ops/rbac/deployer.yaml"]
         scheduled_env --> access
-        access -- "role complete" --> engine{"DEPLOY_ENGINE"}
-        engine -- "scripts" --> guard{"deploy.py: helm list per namespace<br/>is a demo-resources release installed?"}
+        access -- "role complete" --> engine{"DEPLOY_ENGINE<br/>schedule: always helmfile<br/>dispatch: the engine input"}
+        engine -- "scripts (dispatch only)" --> guard{"deploy.py: helm list per namespace<br/>is a demo-resources release installed?"}
         guard -- "yes, in any namespace" --> refused["Refused before any write<br/>the error names the namespace"]
-        guard -- "no" --> reconcile["deploy.py selects components<br/>and runs the stack scripts"]
+        guard -- "no" --> reconcile["deploy.py runs the stack scripts<br/>for the dispatched stack and scope"]
         reconcile --> otel["OTel: opensearch, opensearch-dashboards,<br/>jaeger/jaeger, otel-demo<br/>(an OpenSearch failure blocks the other two)"]
         otel -- "then, not gated on OTel" --> oci["OCI: default/jaeger, default/prometheus"]
-        engine -- "helmfile (manual default)" --> helmfile["helmfile_deploy.py reconcile<br/>helmfile.yaml and helmfile-resources.yaml.gotmpl"]
+        engine -- "helmfile (schedule, dispatch default)" --> helmfile["helmfile_deploy.py reconcile<br/>helmfile.yaml and helmfile-resources.yaml.gotmpl"]
         helmfile --> hf_oci["OCI: default/prometheus, default/jaeger,<br/>default/demo-resources, then OCI checks"]
         hf_oci -- "only after the OCI checks pass" --> hf_otel["OTel: four application releases,<br/>three demo-resources, then OTel checks"]
         hf_otel --> record["deploy-record.json artifact, 90 days"]
     end
 
-    state[("ConfigMap<br/>default/jaeger-demo-deployment-revisions")]
     writers["ci-opensearch-reset.yml<br/>ci-opensearch-volume-expand.yml<br/>environment demo-apply"]
     group{{"Concurrency group<br/>jaeger-otel-demo-opensearch-recovery"}}
     slack["Slack #jaeger-operations"]
     observer["demo-run-observer.yml<br/>runs that ended before any job started"]
-    variable["Repository variable DEMO_DEPLOY_ENGINE<br/>or the manual engine input"]
 
-    variable -. "selects" .-> engine
-    reconcile -. "reads fingerprints,<br/>records each success" .-> state
-    helmfile -. "records the fingerprints<br/>of each verified stack" .-> state
     job -. "one writer at a time" .- group
     writers -. "one writer at a time" .- group
     job -- "failed, cancelled or timed out" --> slack
@@ -204,17 +200,17 @@ flowchart TB
 
 ```
 
-A scheduled run upgrades existing releases in place only and installs none. What
-it selects depends on the engine. The scripts engine selects both Jaeger
-components every day, to refresh the snapshot images, plus every component whose
-fingerprint differs from its key in the ConfigMap. The Helmfile engine selects
-nothing by fingerprint: every run applies all ten releases, OCI before OTel.
-`helm diff` decides which `deployed` releases change, and a `failed` release is
-synced even when its diff is empty
-([daily component updates](docs/releases.md#daily-component-updates)). The
-`DEMO_DEPLOY_ENGINE` repository variable selects the engine for scheduled runs and
-the `engine` input, which defaults to `helmfile`, for manual ones. A scheduled run
-without the variable runs the scripts.
+A scheduled run upgrades existing releases in place only and installs none. It
+always takes the Helmfile engine, which selects nothing: every run applies all ten
+releases, OCI before OTel. `helm diff` decides which `deployed` releases change,
+and a `failed` release is synced even when its diff is empty
+([daily component updates](docs/releases.md#daily-component-updates)). A manual
+run takes the engine its `engine` input names, Helmfile by default. Neither
+engine writes the `default/jaeger-demo-deployment-revisions` ConfigMap, which the
+removed fingerprint reconciler used to select components, and only the scripts
+engine's reviewed handover reads it, to check that it exists. The object
+stays in the cluster until its separately approved retirement
+([migration plan](docs/MIGRATION.md#9-core-removal)).
 The Helmfile engine is also tested locally and in PR CI, including a kind
 rehearsal as the deployer, and the
 [adoption runbook](docs/cutover.md#helmfile-adoption) covers moving the releases to
@@ -246,7 +242,7 @@ agent work.
 - [Access and ownership handover](docs/cutover.md)
 - [Deployment releases, provenance, verification and rollback](docs/releases.md)
 - [Node pool initialization script, for node replacements and upgrades](docs/node-pool.md)
-- [Current script reconciler and maintenance](scripts/demo/README.md)
+- [Deployment scripts and maintenance](scripts/demo/README.md)
 - [OCI stack commands](examples/oci/README.md)
 - [OTel stack commands](examples/otel-demo/README.md)
 

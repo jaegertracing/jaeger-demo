@@ -189,17 +189,24 @@ class ScriptsEngineGuardTest(unittest.TestCase):
         self.assertIn('mock.patch.object(deploy, "deploy_component"', walk)
         self.assertNotIn('mock.patch.object(deploy, "companion_releases"', walk)
         self.assertNotIn('mock.patch.object(deploy, "refuse_companion_releases"', walk)
-        # A refusal is the guard's own error, after release reads only and with the record unchanged.
+        # A refusal is the guard's own error, after release reads only and with the retained
+        # revision ConfigMap unchanged.
         refused = walk[walk.index("def scripts_engine_refused("):walk.index("# 1. Operator shell.")]
         for text in ("isinstance(error, deploy.CompanionReleaseError)", '["helm", "list"], ["helm", "history"]',
-                     "not deployed and fingerprints() == before"):
+                     "not deployed and retained() == untouched"):
             self.assertIn(text, refused)
-        # Before adoption, after the first install, with a failed install, with all four adopted on
-        # both events, before each namespace's de-adoption, and after the last one.
+        # A scheduled run is refused as one, with no command at all.
+        scheduled = walk[walk.index("def scripts_engine_refuses_a_schedule("):walk.index("def scripts_engine_refused(")]
+        for text in ('scripts_engine("schedule")', "not isinstance(error, deploy.CompanionReleaseError)",
+                     "not ran_commands and not deployed and retained() == untouched"):
+            self.assertIn(text, scheduled)
+        self.assertEqual(walk.count("scripts_engine_refuses_a_schedule()"), 4)
+        # Before adoption, after the first install, with a failed install, with all four adopted,
+        # before each namespace's de-adoption, and after the last one.
         order = [walk.index(text) for text in (
             "# Before adoption the scripts engine runs",
             "if ns == ORDER[0]:\n            # From the first companion install on",
-            "for event in (\"workflow_dispatch\", \"schedule\"):\n        scripts_engine_refused(companions_held, event)",
+            "scripts_engine_refused(companions_held)\n    scripts_engine_refuses_a_schedule()",
             "for ns in reversed(ORDER):\n        # Each namespace that still holds its release records",
             "# De-adoption re-enables the scripts engine",
             '"scriptsEngineRefusedWhileACompanionExists": True, "scriptsEngineRanAfterDeAdoption": True')]

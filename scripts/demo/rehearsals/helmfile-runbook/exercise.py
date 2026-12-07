@@ -32,8 +32,13 @@ trace generator still has an old Pod (plan_when_settled), so the plan is not sta
 
 The scripts engine's guard runs on the same cluster as the same user (#158): deploy.reconcile
 refuses, after its release reads and before any write, once the first companion is installed,
-while one is failed and while all four are adopted, and runs again after de-adoption. Its stack
-script is a stub, because the scripts install the real charts.
+while one is failed and while all four are adopted, and runs again after de-adoption. It refuses
+a scheduled run at any time, before any read. Its stack script is a stub, because the scripts
+install the real charts.
+
+The removed fingerprint reconciler's record, default/jaeger-demo-deployment-revisions, stays in
+the cluster: the walk creates it first and requires the same object, version and data after
+adoption, after de-adoption and after the scripts engine's fallback run.
 """
 
 import argparse
@@ -59,6 +64,7 @@ sys.path.insert(0, str(HERE.parents[2]))
 import companion_values  # noqa: E402
 import deploy  # noqa: E402
 import deployer_access  # noqa: E402
+import handover  # noqa: E402
 import helmfile_deploy  # noqa: E402
 import release_phases  # noqa: E402
 import runbook_blocks  # noqa: E402
@@ -249,8 +255,10 @@ def exercise(cfg, context):
         admin("create", "namespace", ns)
     admin("apply", "-f", str(deployer_access.ROLES))
     admin("apply", "-f", "-", data=deployer_access.bindings(MANUAL, SCHEDULED))
-    admin("-n", "default", "create", "configmap", deploy.STATE,
-          *[f"--from-literal={name}=stale" for name in deploy.COMPONENTS])
+    # The removed fingerprint reconciler's record, as production keeps it. Nothing below may
+    # read, change or remove it.
+    admin("-n", "default", "create", "configmap", handover.STATE,
+          *[f"--from-literal={name}=retained" for name in deploy.COMPONENTS])
     # The Secrets an administrator creates outside the releases, which the engine requires before a write.
     for release, secrets in helmfile_deploy.REQUIRED_SECRETS.items():
         for name, keys in secrets:
@@ -455,8 +463,8 @@ def exercise(cfg, context):
     def scripts_engine(event="workflow_dispatch"):
         """What the Reconcile step runs with engine=scripts, as the deployer: deploy.reconcile.
 
-        A manual run selects the OCI monitoring component, which resolves no image; a scheduled
-        run uses the workflow's defaults. The stack script is a stub. Returns the error or None,
+        A manual run names the OCI monitoring component, which resolves no image; a scheduled
+        run, which the workflow no longer sends here, uses the defaults. The stack script is a stub. Returns the error or None,
         the commands deploy.py ran, the components it deployed and what it printed. Its output is
         kept out of the job log, where its workflow commands would annotate this rehearsal.
         """
@@ -482,21 +490,31 @@ def exercise(cfg, context):
         print(f"scripts engine, {event}: {'ran ' + str(deployed) if error is None else error}", flush=True)
         return error, ran_commands, deployed, printed.getvalue()
 
-    def fingerprints():
-        record = admin_json("-n", "default", "get", "configmap", deploy.STATE)
-        return record["metadata"]["resourceVersion"], record["data"]
+    def retained():
+        """The retained revision ConfigMap as the administrator reads it: identity, version and data."""
+        record = admin_json("-n", "default", "get", "configmap", handover.STATE)
+        return record["metadata"]["uid"], record["metadata"]["resourceVersion"], record["data"]
 
-    def scripts_engine_refused(holding, event="workflow_dispatch"):
+    untouched = retained()
+    assert untouched[2] == dict.fromkeys(deploy.COMPONENTS, "retained"), untouched
+
+    def scripts_engine_refuses_a_schedule():
+        """A scheduled run is refused as one: before the release reads, companion or not."""
+        error, ran_commands, deployed, _ = scripts_engine("schedule")
+        assert isinstance(error, ValueError) and not isinstance(error, deploy.CompanionReleaseError), error
+        assert "only as a manual dispatch or from a shell" in str(error), error
+        assert not ran_commands and not deployed and retained() == untouched, "A refused scheduled scripts run acted"
+
+    def scripts_engine_refused(holding):
         """The scripts engine stops after its release reads, naming exactly the namespaces in `holding`."""
-        before = fingerprints()
-        error, ran_commands, deployed, printed = scripts_engine(event)
+        error, ran_commands, deployed, printed = scripts_engine()
         assert isinstance(error, deploy.CompanionReleaseError), error
         assert printed == f"::error::{error}\n", printed
         where = ", ".join(f"{ns} ({status})" for ns, status in holding.items())
         assert f"{release_phases.COMPANION} companion release in {where}." in str(error), error
         assert "The Helmfile engine is required" in str(error), error
         assert ran_commands and all(c[:2] in (["helm", "list"], ["helm", "history"]) for c in ran_commands), ran_commands
-        assert not deployed and fingerprints() == before, "A refused scripts-engine run wrote"
+        assert not deployed and retained() == untouched, "A refused scripts-engine run wrote"
 
     # 1. Operator shell. The session blocks' variables and umask are set above.
     out = block("operator-kubeconfig").stdout
@@ -537,11 +555,13 @@ def exercise(cfg, context):
     assert planned == {key: "error" if key in COMPANIONS else "no changes" for key in APPLICATIONS + COMPANIONS}, planned
     assert not writes()
     # Before adoption the scripts engine runs, as the deployer: it reads the releases, finds no
-    # companion, deploys the selected component and records its fingerprint.
+    # companion and deploys the component the run names. It keeps no state: the release reads
+    # are its only commands, and the retained ConfigMap is as the fixture created it.
     error, ran_commands, deployed, _ = scripts_engine()
     assert error is None and deployed == ["oci-monitoring"], (error, deployed)
-    assert [c[:2] for c in ran_commands[:8]] == [["helm", "list"]] * 4 + [["helm", "history"]] * 4, ran_commands
-    assert fingerprints()[1]["oci-monitoring"] == deploy.fingerprint("oci-monitoring")
+    assert [c[:2] for c in ran_commands] == [["helm", "list"]] * 4 + [["helm", "history"]] * 4, ran_commands
+    assert retained() == untouched, "The scripts engine changed the retained revision ConfigMap"
+    scripts_engine_refuses_a_schedule()
 
     # 3 and 4. Ownership patches and the first companion install, one namespace at a time.
     # The namespaces that hold a companion release, with its status, in the order deploy.py names them.
@@ -597,10 +617,12 @@ def exercise(cfg, context):
     assert {key: entry[1] for key, entry in latest().items()} == dict.fromkeys(APPLICATIONS + COMPANIONS, "deployed")
     block("releases-after")
     adopted_revisions = latest()
-    # With all four adopted, a manual and a scheduled scripts-engine run are both refused.
+    # With all four adopted, a manual scripts-engine run is refused by the guard and a scheduled
+    # one as a scheduled run. Adoption and both applies left the retained ConfigMap alone.
     assert list(companions_held) == list(release_phases.NAMESPACES), companions_held
-    for event in ("workflow_dispatch", "schedule"):
-        scripts_engine_refused(companions_held, event)
+    scripts_engine_refused(companions_held)
+    scripts_engine_refuses_a_schedule()
+    assert retained() == untouched, "Adoption changed the retained revision ConfigMap"
 
     # 6. A failed release, in live mode: the engine refuses it, and a rollback to the last deployed
     # revision recovers it.
@@ -741,15 +763,13 @@ def exercise(cfg, context):
     assert all(latest()[key] is None for key in COMPANIONS) and all(latest()[key][1] == "deployed" for key in APPLICATIONS)
     # De-adoption re-enables the scripts engine, the runbook's fallback: it runs as before adoption.
     assert not companions_held, companions_held
-    admin("-n", "default", "patch", "configmap", deploy.STATE, "--type=merge", "-p",
-          json.dumps({"data": {"oci-monitoring": "stale"}}))
+    assert retained() == untouched, "A Helmfile run or de-adoption changed the retained revision ConfigMap"
     error, ran_commands, deployed, _ = scripts_engine()
     assert error is None and deployed == ["oci-monitoring"], (error, deployed)
-    assert [c[:2] for c in ran_commands[:8]] == [["helm", "list"]] * 4 + [["helm", "history"]] * 4, ran_commands
-    assert [c[:6] for c in ran_commands[8:]] == [
-        ["kubectl", "-n", "default", "get", "configmap", deploy.STATE],
-        ["kubectl", "-n", "default", "patch", "configmap", deploy.STATE]], ran_commands
-    assert fingerprints()[1]["oci-monitoring"] == deploy.fingerprint("oci-monitoring")
+    assert [c[:2] for c in ran_commands] == [["helm", "list"]] * 4 + [["helm", "history"]] * 4, ran_commands
+    # Still only a manual run, and the fallback run kept no state either.
+    scripts_engine_refuses_a_schedule()
+    assert retained() == untouched, "The scripts fallback changed the retained revision ConfigMap"
 
     missing = sorted(set(BLOCKS) - set(ran))
     assert not missing, f"Blocks the walk never ran: {missing}"
@@ -760,6 +780,7 @@ def exercise(cfg, context):
                       "pendingRefusedAndRolledBack": True, "rollbackRefusals": 2, "rollbackUndoneByNextApply": True,
                       "statefulSetRecreatedOnSamePodAndClaim": True,
                       "scriptsEngineRefusedWhileACompanionExists": True, "scriptsEngineRanAfterDeAdoption": True,
+                      "scriptsEngineRefusedEveryScheduledRun": True, "retainedRevisionConfigMapUntouched": True,
                       "deAdoptedAll": True}))
 
 

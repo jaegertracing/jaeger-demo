@@ -38,10 +38,10 @@ class SharedUIConfigTest(unittest.TestCase):
             self.assertTrue((ROOT / "examples" / directory / "../shared/ui-config.json").samefile(ROOT / SHARED))
             self.assertNotIn("oci/ui-config.json", script)
 
-    def test_the_health_check_and_both_jaeger_fingerprints_read_the_shared_file(self):
+    def test_the_health_check_reads_the_shared_file(self):
+        # No engine fingerprints component inputs any more (#204), so the health check is the
+        # only reader besides the two deploy scripts and the two Helmfile releases above.
         self.assertIn(f'ROOT / "{SHARED}"', (ROOT / "scripts/demo/stack_health.py").read_text())
-        for component in ("oci-jaeger", "otel-jaeger"):
-            self.assertIn("../shared/ui-config.json", deploy.COMPONENTS[component][2])
 
 
 

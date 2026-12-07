@@ -304,9 +304,11 @@ testUpgradeRequiresTheCredentialsBeforeItsFirstChange() {
   # Each scope reads the Secrets of its own releases, the OpenSearch ones first.
   assertEquals "jaeger/jaeger-opensearch-credentials jaeger/opensearch-ca" \
     "$(run_with_credentials upgrade jaeger present | sed -n 's/^read \([^ ]*\) .*/\1/p' | paste -sd' ' -)"
-  assertEquals "opensearch/opensearch-security-certs opensearch/opensearch-internal-users opensearch/opensearch-operator-curl opensearch/opensearch-dashboards-account opensearch/opensearch-workspace-bootstrap-curl" \
+  # An OpenSearch upgrade also needs Jaeger's CA copy, without which Jaeger could not follow it onto TLS.
+  assertEquals "opensearch/opensearch-security-certs opensearch/opensearch-internal-users opensearch/opensearch-operator-curl opensearch/opensearch-dashboards-account opensearch/opensearch-workspace-bootstrap-curl jaeger/opensearch-ca" \
     "$(run_with_credentials upgrade opensearch present | sed -n 's/^read \([^ ]*\) .*/\1/p' | paste -sd' ' -)"
-  assertEquals 7 "$(run_with_credentials upgrade all present | grep -c '^read ')"
+  # With both stacks the CA copy is read for each.
+  assertEquals 8 "$(run_with_credentials upgrade all present | grep -c '^read ')"
   # One missing Secret is enough, whichever it is.
   for secret in opensearch-security-certs opensearch-internal-users opensearch-operator-curl \
     opensearch-dashboards-account opensearch-workspace-bootstrap-curl jaeger-opensearch-credentials opensearch-ca; do

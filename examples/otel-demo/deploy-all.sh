@@ -440,6 +440,9 @@ OPENSEARCH_SECRETS=(
   "opensearch opensearch-operator-curl curlrc"
   "opensearch opensearch-dashboards-account username password cookie"
   "opensearch opensearch-workspace-bootstrap-curl curlrc"
+  # The REST port serves TLS: an OpenSearch upgrade that Jaeger could not follow
+  # for want of its CA copy would stop trace ingestion (#219).
+  "jaeger opensearch-ca ca-cert.pem"
 )
 JAEGER_SECRETS=("jaeger jaeger-opensearch-credentials password" "jaeger opensearch-ca ca-cert.pem")
 

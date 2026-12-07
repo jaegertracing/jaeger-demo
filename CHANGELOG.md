@@ -61,10 +61,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   `status` and replaces the pair with `reissue`. `bootstrap`, `rotate` and
   `reissue` hold one lock, and `reissue` puts the old pair back if the copy
   cannot be written. `status` fails while the copy holds another CA, and
-  `bootstrap` refuses to create a CA beside an existing copy. Both engines refuse an upgrade while the CA copy is absent, the
-  Jaeger configuration gate accepts exactly its mount, and the scripts engine
-  checks OpenSearch for a fresh trace after the OTel Jaeger upgrade when a run
-  selects both. The next deployment restarts OpenSearch, Dashboards and Jaeger, and
+  `bootstrap` refuses to create a CA beside an existing copy. Both engines
+  refuse an OpenSearch or Jaeger upgrade while the CA copy is absent, the Jaeger
+  configuration gate accepts exactly its mount, and the scripts engine checks
+  OpenSearch for a fresh trace after the OTel Jaeger upgrade when a run selects
+  both. The next deployment restarts OpenSearch, Dashboards and Jaeger, and
   needs `reissue` first for a certificate created before this change
   ([#247](https://github.com/jaegertracing/jaeger-demo/pull/247),
   fixes [#219](https://github.com/jaegertracing/jaeger-demo/issues/219)).

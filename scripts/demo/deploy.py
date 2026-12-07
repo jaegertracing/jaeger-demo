@@ -143,7 +143,7 @@ def component_env(component, env):
 
 
 def verify_opensearch(env):
-    """The engine and Dashboards versions, a refused anonymous write and a fresh trace (verify_trace.py)."""
+    """The engine version over TLS, the Dashboards version and a fresh trace (verify_trace.py)."""
     pins = dict(PIN_LINE.findall((ROOT / "examples/otel-demo/deploy-all.sh").read_text()))
     run(["python3", str(ROOT / "scripts/demo/verify_trace.py"), pins["OPENSEARCH_CHART_VERSION"],
          pins["OPENSEARCH_DASHBOARDS_CHART_VERSION"]], env=component_env("opensearch", env))

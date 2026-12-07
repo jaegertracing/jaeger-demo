@@ -44,6 +44,8 @@ class Cluster:
         self.unreplaceable, self.image = set(), ""
         # How many more replacements a Secret accepts, and the lock ConfigMaps that exist.
         self.replace_budget, self.locks = {}, set()
+        # A namespace that is absent or terminating refuses every create.
+        self.namespace_gone = False
 
     def __call__(self, context, args, body=None):
         self.calls.append((context, list(args), body))
@@ -66,9 +68,11 @@ class Cluster:
         if "configmap" in args:
             name = args[args.index("configmap") + 1]
             if "create" in args:
-                if name in self.locks:
+                if name in self.locks or self.namespace_gone:
                     raise security.Refused("kubectl create configmap failed")
                 self.locks.add(name)
+            elif "get" in args:
+                return name if name in self.locks else ""
             else:
                 self.locks.discard(name)
             return ""
@@ -563,6 +567,17 @@ class ReissueTests(unittest.TestCase):
         self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "created"}, self.reissue(cluster))
         self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
 
+    def test_a_failed_lock_without_a_lock_is_not_reported_as_a_held_one(self):
+        # A missing or terminating namespace, refused access or an expired credential: no ConfigMap to delete.
+        cluster = self.issued()
+        cluster.namespace_gone = True
+        before = dict(cluster.secrets)
+        for command in (lambda: self.reissue(cluster), lambda: bootstrap(cluster)):
+            with self.assertRaisesRegex(security.Refused, "could not be created, and none exists. Nothing was changed. "
+                                                          "Check that namespace opensearch exists and is active"):
+                command()
+        self.assertEqual(before, cluster.secrets)
+
     def test_a_second_run_while_one_holds_the_lock_changes_nothing(self):
         cluster = self.issued()
         cluster.locks.add(security.LOCK)
@@ -608,6 +623,22 @@ class ReissueTests(unittest.TestCase):
             with self.subTest(label), self.assertRaises(security.Refused):
                 self.reissue(cluster)
             self.assertFalse(any("configmap" in args or args[:1] == ["replace"] for _c, args, _b in cluster.calls))
+
+    def test_status_lists_every_row_when_the_certificates_are_incomplete(self):
+        cluster = self.issued()
+        cluster.secrets[CERTIFICATES] = {"root-ca.pem": cluster.secrets[CERTIFICATES]["root-ca.pem"]}
+        with patch.object(security, "kubectl", cluster), \
+                patch.object(security, "certificate_names", side_effect=AssertionError("read")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, security.main(["status", "--context", "fixture"]))
+        self.assertIn("incomplete: Secret opensearch/opensearch-security-certs", out.getvalue())
+        self.assertIn("present: Secret jaeger/opensearch-ca", out.getvalue())
+
+    def test_a_missing_openssl_is_a_refusal_not_a_traceback(self):
+        cluster = self.issued()
+        with patch.object(security.subprocess, "run", side_effect=FileNotFoundError("openssl")), \
+                self.assertRaisesRegex(security.Refused, "openssl, which is not installed"):
+            security.certificate_names(cluster, "fixture")
 
     def test_status_fails_while_the_copy_holds_another_ca(self):
         cluster = self.issued()

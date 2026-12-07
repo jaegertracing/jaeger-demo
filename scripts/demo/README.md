@@ -99,9 +99,14 @@ covers volume expansion and what the removed tooling may have left in the cluste
 
 `opensearch_security.py` creates what the OpenSearch security plugin needs outside
 Git and outside the releases ([OpenSearch credentials](../../docs/releases.md#opensearch-credentials)):
-a password Secret per internal user, the internal users with their hashes, and the
-transport certificates. A cluster administrator runs `bootstrap --context <context>`
-once; `status` reports which Secrets and keys exist; `apply` sends the reviewed roles
+a password Secret per internal user, the internal users with their hashes, the node
+certificates for the transport and REST layers, and the clients' copy of their CA
+(`jaeger/opensearch-ca`). A cluster administrator runs `bootstrap --context <context>`
+once; `status` reports which Secrets and keys exist and the names the node
+certificate covers, and fails while a Secret, a name or a matching CA copy is
+missing; `reissue` replaces the certificates and the CA copy as a pair
+([reissuing the certificates](../../docs/releases.md#reissuing-the-certificates));
+`apply` sends the reviewed roles
 and role mappings to a running cluster
 ([changing the security policy](../../docs/releases.md#changing-the-security-policy));
 `rotate --user <account>` replaces one account's password in the cluster, its Secret

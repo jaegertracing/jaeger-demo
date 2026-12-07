@@ -805,6 +805,13 @@ is deleted while no visitor can reach OpenSearch:
 3. Only then roll `opensearch-dashboards` back to its `revisionBefore`, and
    revert the change on `main` before the schedule is enabled again.
 
+Once TLS on the REST port is deployed
+([Turning on TLS for the REST port](#turning-on-tls-for-the-rest-port)), the
+revision of step 1 serves plain HTTP while Jaeger and its index cleaner only
+speak TLS to it. Then also roll `jaeger/jaeger` back to the `revisionBefore` of
+the run that turned on TLS, right after step 1, and revert that change on `main`
+together with this one.
+
 A later attempt then starts from the reviewed policy and the Secrets again,
 because the plugin initializes an index that does not exist. This order has not
 been rehearsed; the kind rehearsal covers the change forward only.
@@ -826,8 +833,9 @@ API as `security-admin`, from inside the OpenSearch container, with the request
 and its credentials on standard input, and prints one HTTP status per entry. It
 does not send reserved entries, which the API refuses to change, does not delete
 a role that the file no longer has, and does not apply `config.yml`. The
-plugin's `securityadmin.sh` cannot be used here, because it needs TLS on the
-REST port. Run the visitor checks afterwards. Until someone applies an edit,
+plugin's `securityadmin.sh` cannot be used here, because it authenticates with
+an admin client certificate (`plugins.security.authcz.admin_dn`), and none is
+configured or issued. Run the visitor checks afterwards. Until someone applies an edit,
 the cluster keeps the policy it loaded, which the PR's review cannot see: state
 in the PR which edits need this step.
 
@@ -935,6 +943,15 @@ and upgrades Dashboards and Jaeger to clients that verify it
 The scripts engine, the fallback after de-adoption, upgrades OpenSearch before
 the OTel Jaeger. When a run selects both, it checks OpenSearch for a fresh trace
 after the Jaeger upgrade rather than before it.
+
+Going back: pause the schedule, then roll `opensearch`, `opensearch-dashboards`
+and `jaeger/jaeger` back to the `revisionBefore` of that run's record
+([roll back to a recorded revision](cutover.md#roll-back-to-a-recorded-revision)),
+in that order, and revert the change on `main` before the schedule is enabled
+again. Until all three are back, the side that has not moved fails to reach the
+other. The Secrets stay as they are: with the REST port on plain HTTP no client
+reads the CA copy, and the reissued certificate still serves the transport
+layer.
 
 ## Helmfile engine
 

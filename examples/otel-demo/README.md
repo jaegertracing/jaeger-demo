@@ -276,7 +276,7 @@ ingestion while every pod still reports `Running`. To size retention, keep
 of the volume: the cleaner runs once a day, on the chart's `55 23 * * *`
 schedule, and the current day's index is still growing. Read the daily index
 sizes with
-`curl -s -K /usr/share/opensearch/config/operator/curlrc 'localhost:9200/_cat/indices/jaeger-main-*?h=index,store.size&s=index'`
+`curl -fsS --cacert /usr/share/opensearch/config/certs/root-ca.pem -K /usr/share/opensearch/config/operator/curlrc 'https://localhost:9200/_cat/indices/jaeger-main-*?h=index,store.size&s=index'`
 in the `opensearch` container, and recheck them after a chart or load generator
 change ([#187](https://github.com/jaegertracing/jaeger-demo/issues/187)).
 

@@ -6,10 +6,13 @@
 
 An administrator runs `bootstrap` once, before the first deployment that references a Secret
 below (docs/releases.md#opensearch-credentials). It creates each absent Secret: a random
-password per account, the internal users file with their hashes, and the transport
-certificates. A Secret that exists is kept, so a second run changes nothing.
+password per account, the internal users file with their hashes, the node certificates
+for the transport and REST layers, and the clients' copy of their CA. A Secret that exists
+is kept, so a second run changes nothing.
 
-`status` reports which Secrets exist. `apply` sends the reviewed roles and role mappings of
+`status` reports which Secrets exist and the names the node certificate covers, and fails
+while a Secret, a client address or a matching CA copy is missing. `reissue` replaces the
+certificates and the CA copy as a pair (docs/releases.md#reissuing-the-certificates). `apply` sends the reviewed roles and role mappings of
 examples/otel-demo/opensearch-values.yaml to a running cluster, which loads those files by
 itself only on its first secured start (docs/releases.md#changing-the-security-policy).
 `rotate --user <name>` replaces one account's password in the running cluster, in its Secret
@@ -316,7 +319,10 @@ def certificate_names(run, context, parse=None):
     if parse is None:
         def parse(data):
             # -text, not -ext: LibreSSL, the openssl of macOS, has no -ext.
-            done = subprocess.run(["openssl", "x509", "-noout", "-text"], input=data, capture_output=True)
+            try:
+                done = subprocess.run(["openssl", "x509", "-noout", "-text"], input=data, capture_output=True)
+            except FileNotFoundError:
+                raise Refused("status reads the node certificate's names with openssl, which is not installed") from None
             if done.returncode:
                 raise Refused("openssl could not read the node certificate")
             return done.stdout.decode()
@@ -432,6 +438,16 @@ def security_lock(context, run):
     try:
         run(context, ["-n", NAMESPACE, "create", "configmap", LOCK])
     except Refused:
+        try:
+            held = run(context, ["-n", NAMESPACE, "get", "configmap", LOCK, "--ignore-not-found",
+                                 "-o", "jsonpath={.metadata.name}"]).strip()
+        except Refused:
+            held = ""
+        if not held:
+            # Not a held lock: a missing or terminating namespace, refused access or an expired credential.
+            raise Refused(f"The lock ConfigMap {NAMESPACE}/{LOCK} could not be created, and none exists. Nothing was "
+                          f"changed. Check that namespace {NAMESPACE} exists and is active, and the kubeconfig "
+                          "context's access") from None
         raise Refused(f"ConfigMap {NAMESPACE}/{LOCK} exists: another bootstrap, rotation or reissue is running, or one "
                       "was interrupted. Nothing was changed. When none is running, delete it and run this again") from None
     try:
@@ -558,7 +574,9 @@ def main(argv=None):
             print("Restart OpenSearch, then Jaeger and Dashboards, so that they read the new certificates")
             return 0
         rows = bootstrap(args.context) if args.command == "bootstrap" else states(kubectl, args.context)
-        names = certificate_names(kubectl, args.context) if args.command == "status" else None
+        # An incomplete certificates Secret is reported by its row; only a complete one is read.
+        names = (certificate_names(kubectl, args.context)
+                 if args.command == "status" and rows[(NAMESPACE, CERTIFICATES[0])] == "present" else None)
         mismatch = args.command == "status" and not ca_copy_matches(kubectl, args.context, rows)
     except Refused as error:
         print(f"Refused: {error}", file=sys.stderr)

@@ -28,8 +28,9 @@ resources:
 # The security plugin is on (#42). The public Dashboards route needs no login,
 # so every visitor is the anonymous user, and the role that user gets below can
 # read the Jaeger indices and the Dashboards saved objects but write nothing.
-# Each writer is a named internal user with its own role. The REST port stays
-# plain HTTP inside the cluster; only Dashboards on 5601 has a public route.
+# Each writer is a named internal user with its own role. The REST port serves
+# TLS with the node certificate and has no public route (#219); only Dashboards
+# on 5601 has a public route.
 #
 # Nothing secret is in this file or in the release. A cluster administrator
 # creates the Secrets named here once, with

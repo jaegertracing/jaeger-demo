@@ -34,9 +34,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#215](https://github.com/jaegertracing/jaeger-demo/pull/215),
   fixes [#204](https://github.com/jaegertracing/jaeger-demo/issues/204)).
 
-- `docs/MIGRATION.md` records the reviewed apply of December 7 that deployed the
-  removal of the fingerprint reconciler, with the retained ConfigMap read before
-  and after it, and sets phase 8 to in progress with its five refactors merged
+- `docs/MIGRATION.md` records the evidence for the removal of the fingerprint
+  reconciler and sets phase 8 to in progress, with its five refactors merged
   ([#248](https://github.com/jaegertracing/jaeger-demo/pull/248),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 

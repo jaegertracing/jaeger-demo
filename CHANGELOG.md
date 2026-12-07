@@ -65,6 +65,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#250](https://github.com/jaegertracing/jaeger-demo/pull/250),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
+- The fingerprint reconciler evidence in `docs/MIGRATION.md` gains the first
+  scheduled run of the Helmfile-only schedule
+  ([#251](https://github.com/jaegertracing/jaeger-demo/pull/251),
+  refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
+
 ### Removed
 
 - The component fingerprint reconciler. Neither engine fingerprints component

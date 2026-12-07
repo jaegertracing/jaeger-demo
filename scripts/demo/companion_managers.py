@@ -16,10 +16,11 @@ A field only that manager owns outside a ConfigMap's data, the labels and the an
 as a Deployment setting the server filled in with its default, keeps its value and is listed as
 left unowned for review: dropping its ownership changes nothing on the object. A data key, label
 or annotation is removed only if the reviewed companion render does not set it, and only once
-Helm owns the object. The plan only reads named objects and prints guarded JSON Patch documents
-for review; apply-manager-patches.sh applies one only after `--verify` has planned it again from
-the same live objects and found the same patches. Each patch tests the object's UID and
-resourceVersion, so a stale plan fails without a write.
+the object carries the demo-resources ownership metadata and Helm has applied it. The plan only
+reads named objects and prints guarded JSON Patch documents for review; apply-manager-patches.sh
+applies a snapshot of one only after `--verify` has planned that snapshot again from the same live
+objects and found the same patches. Each patch tests the object's UID and resourceVersion, so a
+stale plan fails without a write.
 """
 
 import argparse
@@ -29,7 +30,7 @@ import subprocess
 
 import yaml
 
-from companion_ownership import ALLOWLIST, API
+from companion_ownership import ALLOWLIST, API, RELEASE
 from companion_values import source_values
 
 
@@ -109,6 +110,13 @@ def analyse(namespace, kind, name, live, values=None):
     kept = [entry for entry in entries if entry.get("manager") != MANAGER]
     if not removed:
         return [], []
+    # A Helm apply entry outlives de-adoption, which removes only the ownership metadata; both must hold.
+    labels, annotations = meta.get("labels") or {}, meta.get("annotations") or {}
+    owner = (labels.get("app.kubernetes.io/managed-by"), annotations.get("meta.helm.sh/release-name"),
+             annotations.get("meta.helm.sh/release-namespace"), annotations.get("helm.sh/resource-policy"))
+    if owner != ("Helm", RELEASE, namespace, "keep"):
+        raise ValueError(f"{namespace}/{kind}/{name} is not adopted by the {RELEASE} release of {namespace}; "
+                         "adopt and apply it first")
     if not any(entry.get("manager") == HELM and entry.get("operation") == "Apply" for entry in kept):
         raise ValueError(f"{namespace}/{kind}/{name} has no server-side apply by Helm yet; adopt and apply it first")
     manifest = rendered(namespace, kind, name, values)

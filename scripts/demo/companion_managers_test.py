@@ -37,6 +37,7 @@ def config_map():
             "metadata": {"name": "trace-script", "namespace": "default", "uid": "u-1", "resourceVersion": "42",
                          "labels": {"app.kubernetes.io/managed-by": "Helm"},
                          "annotations": {LAST_APPLIED: "{}", "meta.helm.sh/release-name": "demo-resources",
+                                         "meta.helm.sh/release-namespace": "default",
                                          "helm.sh/resource-policy": "keep"},
                          "managedFields": [entry(managers.MANAGER, csa), entry("helm", helm, "Apply"),
                                            entry("kubectl-patch", patch)]},
@@ -99,6 +100,23 @@ class ManagerPatchTest(unittest.TestCase):
         unapplied = config_map()
         unapplied["metadata"]["managedFields"][1]["operation"] = "Update"
         cases["no server-side apply by Helm"] = unapplied
+        # De-adoption removes the ownership metadata but leaves Helm's old apply entry behind.
+        for label, (field, key, value) in {
+                "de-adopted": ("labels", "app.kubernetes.io/managed-by", None),
+                "another release": ("annotations", "meta.helm.sh/release-name", "foreign"),
+                "another release namespace": ("annotations", "meta.helm.sh/release-namespace", "jaeger"),
+                "no release name": ("annotations", "meta.helm.sh/release-name", None),
+                "a delete policy": ("annotations", "helm.sh/resource-policy", "delete"),
+                "no keep policy": ("annotations", "helm.sh/resource-policy", None)}.items():
+            changed = config_map()
+            if value is None:
+                del changed["metadata"][field][key]
+            else:
+                changed["metadata"][field][key] = value
+            cases[label] = changed
+        bare = config_map()
+        del bare["metadata"]["labels"]
+        cases["no labels at all"] = bare
         alone = config_map()
         alone["metadata"]["managedFields"] = alone["metadata"]["managedFields"][:1]
         cases["no other manager"] = alone
@@ -126,6 +144,7 @@ class ManagerPatchTest(unittest.TestCase):
             live = config_map()
             live["kind"], live["apiVersion"] = kind, managers.API[kind]
             live["metadata"].update(namespace=ns, name=name)
+            live["metadata"]["annotations"]["meta.helm.sh/release-namespace"] = ns
             return live
 
         result = managers.plan("cfg", "ctx", read=fake_read)
@@ -170,19 +189,22 @@ class VerifyTest(unittest.TestCase):
 
 
 class ApplyScriptTest(unittest.TestCase):
-    def run_script(self, plan, raw=None):
+    def run_script(self, plan, raw=None, swap=None):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             (temp / "plan.json").write_text(raw if raw is not None else json.dumps(plan))
             (temp / "live.json").write_text(json.dumps(config_map()))
+            (temp / "swap.json").write_text(json.dumps(swap) if swap is not None else "")
             stub = temp / "bin" / "kubectl"
             stub.parent.mkdir()
-            # Reads answer with the live ConfigMap; every other call is a write, recorded.
-            stub.write_text('#!/usr/bin/env bash\ncase " $* " in *" get "*) cat "$LIVE"; exit 0 ;; esac\n'
+            # Reads answer with the live ConfigMap and, given a swap, then replace the plan file as
+            # another session would; every other call is a write, recorded.
+            stub.write_text('#!/usr/bin/env bash\ncase " $* " in *" get "*) cat "$LIVE"; '
+                            '[[ -s "$SWAP" ]] && cp "$SWAP" "$PLAN"; exit 0 ;; esac\n'
                             'printf "%s\\n" "$*" >> "$CALLS"\n')
             stub.chmod(0o755)
             env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", CALLS=str(temp / "calls"),
-                       LIVE=str(temp / "live.json"))
+                       LIVE=str(temp / "live.json"), SWAP=str(temp / "swap.json"), PLAN=str(temp / "plan.json"))
             result = subprocess.run(["bash", str(SCRIPT), str(temp / "plan.json"), "cfg", "ctx"], env=env,
                                     capture_output=True, text=True)
             calls = (temp / "calls").read_text().splitlines() if (temp / "calls").exists() else []
@@ -199,6 +221,16 @@ class ApplyScriptTest(unittest.TestCase):
         self.assertEqual(1, len(calls))
         self.assertIn("--namespace default patch ConfigMap trace-script --type=json --patch", calls[0])
         self.assertIn("Applied 1 managedFields patches.", result.stdout)
+
+    def test_applies_the_verified_snapshot_when_the_plan_file_changes_after_verification(self):
+        planned = self.planned()
+        swapped = copy.deepcopy(planned)
+        swapped[0]["patch"].append({"op": "replace", "path": "/spec/replicas", "value": 0})
+        result, calls = self.run_script(planned, swap=swapped)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(calls))
+        self.assertIn(json.dumps(planned[0]["patch"], separators=(",", ":")), calls[0])
+        self.assertNotIn("/spec/replicas", calls[0])
 
     def test_refuses_any_other_operation_before_a_write(self):
         def mutate(change):

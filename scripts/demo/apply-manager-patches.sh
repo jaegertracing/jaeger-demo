@@ -16,9 +16,14 @@ if [[ $# -ne 3 || -z "$3" ]]; then
   echo "Usage: $0 PLAN.json KUBECONFIG CONTEXT" >&2
   exit 2
 fi
-plan=$1
 kubeconfig=$2
 context=$3
+
+# Validate, verify and apply one private snapshot, so a plan file regenerated or edited after
+# verification can never reach the cluster unverified.
+plan=$(umask 077 && mktemp "${TMPDIR:-/tmp}/manager-plan.XXXXXX")
+trap 'rm -f "$plan"' EXIT
+cat -- "$1" >"$plan"
 
 # Refuse anything but the guarded managedFields replacement and the removal of a data key,
 # label or annotation, on the four allowlisted kinds. --slurp: the file holds exactly one plan.

@@ -1045,7 +1045,11 @@ annotations, typically a Deployment setting the server filled in with its defaul
 such as `spec.progressDeadlineSeconds`, keeps its value: only its ownership goes,
 and the plan lists it under `unowned` for review. A data key, label or annotation
 is removed only if the reviewed companion render does not set it, and only on an
-object Helm has already applied; otherwise the planner stops for review.
+object Helm has already applied that still carries the `demo-resources` ownership
+labels and annotations of its namespace, with `helm.sh/resource-policy: keep`.
+De-adoption removes that metadata but leaves Helm's old entry in
+`managedFields`, so the entry alone does not count. Otherwise the planner stops
+for review.
 
 Run it from the operator shell of [Helmfile adoption](#helmfile-adoption), with no
 deployment run queued or in progress. The planner reads all twelve objects by name
@@ -1080,8 +1084,10 @@ python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context 
 EOF
 ```
 
-Before its first write the script has the planner plan again from each live
-object and refuses the file unless it holds exactly those patches: one plan, only
+The script copies the plan to a private temporary file once and validates,
+verifies and applies only that copy, so a plan file changed after verification
+never reaches the cluster. Before its first write it has the planner plan again
+from each live object and refuses the copy unless it holds exactly those patches: one plan, only
 allowlisted objects and each once, a replacement that keeps every manager but
 `kubectl-client-side-apply`, and removals only of what the render does not set. A
 plan made before another write therefore fails without a change; plan again and

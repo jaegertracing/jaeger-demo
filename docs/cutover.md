@@ -1043,7 +1043,13 @@ no pod template changes, so nothing restarts.
 A field only that manager owns outside a ConfigMap's data, the labels and the
 annotations, typically a Deployment setting the server filled in with its default
 such as `spec.progressDeadlineSeconds`, keeps its value: only its ownership goes,
-and the plan lists it under `unowned` for review. A data key, label or annotation
+and the plan lists it under `unowned` for review. A value there that the reviewed
+render sets, down to one in a keyed list such as a container's environment
+variable, or an atomic list such as an Ingress's rules, stops the plan instead:
+Helm owns what it renders unless a client-side update took the field, and the
+value that update wrote would stay, with no owner, until Helm applies again. A
+map or list element itself is only structure and is listed; each value in it is
+checked on its own. A data key, label or annotation
 is removed only if the reviewed companion render does not set it, and only on an
 object Helm has already applied that still carries the `demo-resources` ownership
 labels and annotations of its namespace, with `helm.sh/resource-policy: keep`.

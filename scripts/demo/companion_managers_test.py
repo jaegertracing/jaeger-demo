@@ -87,6 +87,88 @@ class ManagerPatchTest(unittest.TestCase):
         self.assertNotIn("/spec/progressDeadlineSeconds", [op["path"] for op in patch])
         self.assertEqual(managers.manager_patch("default", "ConfigMap", "trace-script", config_map()), patch)
 
+    def test_a_rendered_field_outside_data_labels_and_annotations_stops_the_plan(self):
+        container = 'k:{"name":"trace-generator"}'
+        env = 'k:{"name":"SLEEP_SECONDS"}'
+        rendered = {"f:spec": {"f:template": {"f:spec": {"f:containers": {container: {"f:env": {env: {"f:value": {}}}}}}}}}
+        absent = {"f:spec": {"f:template": {"f:spec": {"f:containers": {container: {
+            "f:env": {'k:{"name":"NOT_RENDERED"}': {".": {}, "f:value": {}}}, "f:resources": {}}}}}}}
+        # Rendered structure alone: the container element and its env list, whose values Helm owns.
+        containers = {container: {".": {}, "f:env": {".": {}}}}
+        # The manager created the pod template's annotations; Helm since took the one key in them,
+        # which leaves the map an empty set in the manager's entry.
+        structure = {"f:spec": {"f:template": {"f:spec": {"f:containers": containers},
+                                               "f:metadata": {"f:labels": {".": {}}, "f:annotations": {}}}}}
+        helm_keys = {"f:spec": {"f:template": {"f:metadata": {"f:annotations": {"f:checksum/trace-script": {}},
+                                                              "f:labels": {"f:app": {}}},
+                                               "f:spec": {"f:containers": {container: {"f:env": {env: {
+                                                   "f:value": {}}}}}}}}}
+
+        def deployment(fields, helm=None):
+            live = config_map()
+            live.update(apiVersion="apps/v1", kind="Deployment")
+            live["metadata"]["name"] = "trace-generator"
+            del live["data"]
+            live["metadata"]["managedFields"][0]["fieldsV1"] = dict(fields, **{"f:metadata": {
+                "f:annotations": {"f:" + LAST_APPLIED: {}}}})
+            live["metadata"]["managedFields"][1]["fieldsV1"] = dict(helm or {}, **{"f:metadata": {
+                "f:labels": {"f:app.kubernetes.io/managed-by": {}}}})
+            return live
+
+        # A client-side update took a rendered environment value from Helm: stop for review.
+        with self.assertRaisesRegex(ValueError, "set by the reviewed render"):
+            managers.analyse("default", "Deployment", "trace-generator", deployment(rendered))
+        _, unowned = managers.analyse("default", "Deployment", "trace-generator", deployment(structure, helm_keys))
+        self.assertEqual(['spec.template.metadata.annotations', 'spec.template.metadata.labels',
+                          'spec.template.spec.containers.{"name":"trace-generator"}',
+                          'spec.template.spec.containers.{"name":"trace-generator"}.env'], unowned)
+        # Without Helm's keys inside it, the same empty set is an atomic value the render sets.
+        with self.assertRaisesRegex(ValueError, "set by the reviewed render"):
+            managers.analyse("default", "Deployment", "trace-generator", deployment(structure))
+        # Fields the render does not set keep their values and are listed.
+        _, unowned = managers.analyse("default", "Deployment", "trace-generator", deployment(absent))
+        self.assertEqual(sorted(unowned), unowned)
+        self.assertEqual(3, len(unowned), unowned)
+        self.assertTrue(all("NOT_RENDERED" in path or path.endswith("resources") for path in unowned), unowned)
+
+    def test_rendered_port_and_atomic_values_stop_the_plan_against_the_real_render(self):
+        def adopted(kind, name, fields):
+            live = config_map()
+            live.update(apiVersion=managers.API[kind], kind=kind)
+            live["metadata"]["name"] = name
+            del live["data"]
+            live["metadata"]["managedFields"][0]["fieldsV1"] = fields
+            live["metadata"]["managedFields"][1]["fieldsV1"] = {"f:metadata": {
+                "f:labels": {"f:app.kubernetes.io/managed-by": {}}}}
+            return live
+
+        # The render leaves out the port's protocol; the server keys the element with TCP.
+        port = {"f:spec": {"f:ports": {'k:{"port":9090,"protocol":"TCP"}': {"f:targetPort": {}}}}}
+        # An Ingress's rules are atomic: one value, owned whole as an empty set.
+        rules = {"f:spec": {"f:rules": {}}}
+        for kind, name, fields in (("Service", "prometheus", port), ("Ingress", "jaeger-demo-ingress", rules)):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "set by the reviewed render"):
+                managers.analyse("default", kind, name, adopted(kind, name, fields))
+        # A port the render does not have keeps its value and is listed.
+        other = {"f:spec": {"f:ports": {'k:{"port":9091,"protocol":"TCP"}': {".": {}, "f:targetPort": {}}}}}
+        _, unowned = managers.analyse("default", "Service", "prometheus", adopted("Service", "prometheus", other))
+        self.assertEqual(2, len(unowned), unowned)
+
+    def test_sets_follows_maps_keyed_lists_and_sets(self):
+        manifest = {"spec": {"ports": [{"port": 80, "protocol": "TCP", "name": "http"}], "finalizers": ["a"]}}
+        self.assertTrue(managers.sets(manifest, ("f:spec", "f:ports", 'k:{"port":80,"protocol":"TCP"}', "f:name")))
+        self.assertFalse(managers.sets(manifest, ("f:spec", "f:ports", 'k:{"port":81,"protocol":"TCP"}')))
+        self.assertFalse(managers.sets(manifest, ("f:spec", "f:ports", 'k:{"port":80,"protocol":"TCP"}', "f:targetPort")))
+        self.assertTrue(managers.sets(manifest, ("f:spec", "f:finalizers", 'v:"a"')))
+        self.assertFalse(managers.sets(manifest, ("f:spec", "f:finalizers", 'v:"b"')))
+        self.assertTrue(managers.sets(manifest, ("f:spec", "f:ports", "i:0")))
+        self.assertEqual((True, "http"), managers.lookup(manifest, ("f:spec", "f:ports", 'k:{"port":80,"protocol":"TCP"}',
+                                                                     "f:name")))
+        self.assertFalse(managers.sets(manifest, ("f:status",)))
+        # A key field the server defaulted matches the render that leaves it out.
+        self.assertTrue(managers.sets({"ports": [{"port": 80}]}, ("f:ports", 'k:{"port":80,"protocol":"TCP"}')))
+        self.assertFalse(managers.sets({"ports": [{"port": 80}]}, ("f:ports", 'k:{"port":80,"protocol":"UDP"}')))
+
     def test_refuses_what_it_cannot_patch_safely(self):
         cases = {}
         rendered_key = config_map()

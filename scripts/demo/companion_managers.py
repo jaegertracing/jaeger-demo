@@ -14,8 +14,10 @@ manager, Helm's and the other kubectl entries (ownership patches, rollout restar
 
 A field only that manager owns outside a ConfigMap's data, the labels and the annotations, such
 as a Deployment setting the server filled in with its default, keeps its value and is listed as
-left unowned for review: dropping its ownership changes nothing on the object. A data key, label
-or annotation is removed only if the reviewed companion render does not set it, and only once
+left unowned for review: dropping its ownership changes nothing on the object. If the reviewed
+render sets such a value, a client-side update took it from Helm, and the plan stops for review.
+A data key, label or annotation is removed only if the reviewed companion render does not set
+it, and only once
 the object carries the demo-resources ownership metadata and Helm has applied it. The plan only
 reads named objects and prints guarded JSON Patch documents for review; apply-manager-patches.sh
 applies a snapshot of one only after `--verify` has planned that snapshot again from the same live
@@ -45,6 +47,9 @@ PROTECTED = {("f:metadata", "f:labels", "f:app.kubernetes.io/managed-by"),
 # cannot change a running workload: a ConfigMap data key, a label or an annotation of the object
 # itself. Any other such field stops the plan for review.
 REMOVABLE = (("f:data",), ("f:metadata", "f:labels"), ("f:metadata", "f:annotations"))
+# The server records a keyed-list element under its key fields after defaulting them, so a Service
+# or container port is keyed with its protocol even where the render leaves it out.
+KEY_DEFAULTS = {"protocol": "TCP"}
 
 
 def read_live(kubeconfig, context, namespace, kind, name):
@@ -67,6 +72,22 @@ def leaves(fields, prefix=()):
     return found
 
 
+def structure(entries, path):
+    """Whether some manager owns a field inside the node at a fieldsV1 path: a map or list element.
+
+    An atomic map or list, such as an Ingress's rules, is owned whole and has nothing inside it in
+    any entry. A node alone is not enough: a map a manager created shows as an empty set in its
+    entry once other managers own every key in it.
+    """
+    for entry in entries:
+        fields = entry.get("fieldsV1")
+        for key in path:
+            fields = fields.get(key) if isinstance(fields, dict) else None
+        if isinstance(fields, dict) and set(fields) - {"."}:
+            return True
+    return False
+
+
 def pointer(path):
     """The JSON Pointer of a removable fieldsV1 path."""
     parts = []
@@ -86,14 +107,39 @@ def rendered(namespace, kind, name, values=None):
     return matches[0]
 
 
-def sets(manifest, path):
-    """Whether a manifest sets the data key, label or annotation at a fieldsV1 path."""
+def lookup(manifest, path):
+    """(found, value): whether a manifest sets the field at a fieldsV1 path, and its value there.
+
+    An "f:" key names a map field, a "k:" key the list element whose fields match it and a "v:" key
+    a set element. Any other key ("i:" positions) is taken as set to an unknown value, so that the
+    plan stops for review.
+    """
     value = manifest
     for key in path:
-        if not isinstance(value, dict) or key[2:] not in value:
-            return False
-        value = value[key[2:]]
-    return True
+        kind, _, name = key.partition(":")
+        if kind == "f" and isinstance(value, dict) and name in value:
+            value = value[name]
+        elif kind == "k" and isinstance(value, list):
+            wanted = json.loads(name)
+            matches = [item for item in value
+                       if isinstance(item, dict) and all(item.get(field, KEY_DEFAULTS.get(field)) == want
+                                                         for field, want in wanted.items())]
+            if not matches:
+                return False, None
+            value = matches[0]
+        elif kind == "v" and isinstance(value, list):
+            element = json.loads(name)
+            return element in value, element
+        elif kind in ("f", "k", "v"):
+            return False, None
+        else:
+            return True, None
+    return True, value
+
+
+def sets(manifest, path):
+    """Whether a manifest sets the field at a fieldsV1 path, including an element of a keyed list."""
+    return lookup(manifest, path)[0]
 
 
 def analyse(namespace, kind, name, live, values=None):
@@ -127,6 +173,13 @@ def analyse(namespace, kind, name, live, values=None):
         if path in REMOVABLE or path == ("f:metadata",):
             continue  # The map itself; it stays while any of its keys does.
         if path[:-1] not in REMOVABLE:
+            # A value the render sets is Helm's unless a client-side update took it, and the value
+            # that update wrote would stay, unowned, until Helm applies again; stop for review as for
+            # a data key. A map or list element is only structure: each value in it is checked on
+            # its own path. An atomic map or list is one value.
+            if not structure(entries, path) and sets(manifest, path):
+                raise ValueError(f"{namespace}/{kind}/{name}: {'.'.join(path)} is set by the reviewed render, "
+                                 f"yet only {MANAGER} owns it; review it before dropping the manager")
             # Its value stays; only its ownership goes. Listed for review.
             unowned.append(".".join(key.split(":", 1)[1] if ":" in key else key for key in path))
             continue

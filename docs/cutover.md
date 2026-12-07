@@ -1066,7 +1066,7 @@ EOF
 ```
 
 Review the removals: each names a field that no manifest sets. Record each object's
-UID, the Deployments' generation and the generator ReplicaSets before you apply.
+UID and the generator ReplicaSets before you apply.
 Then apply the plan, which needs only `patch` on the named objects, and plan again;
 the second plan must hold only empty patches:
 
@@ -1087,8 +1087,12 @@ allowlisted objects and each once, a replacement that keeps every manager but
 plan made before another write therefore fails without a change; plan again and
 apply the new plan. Each patch also tests the UID and resource version it was
 planned for. Afterwards the
-UIDs, generations and ReplicaSets must be as recorded, and the next digest-mode
-apply must report the four `demo-resources` releases unchanged.
+UIDs and ReplicaSets must be as recorded, and the next digest-mode apply must
+report the four `demo-resources` releases unchanged. A Deployment whose
+`kubectl.kubernetes.io/last-applied-configuration` annotation is removed gets a
+new `metadata.generation`, because Kubernetes counts annotation changes of a
+Deployment as well as spec changes; its pod template stays the same, so no new
+ReplicaSet and no Pod restart follows.
 
 ### Recover a failed release
 

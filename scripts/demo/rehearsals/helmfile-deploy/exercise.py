@@ -756,7 +756,7 @@ def exercise(cfg, context):
 
     # 9. The kubectl-client-side-apply manager leaves a dropped field on the object (#228). Seed one the
     # way the scripts' kubectl apply did, see that Helm's apply leaves it, then drop the manager as the
-    # deployer with the reviewed plan. The cleanup changes no UID, generation or ReplicaSet, removes the
+    # deployer with the reviewed plan. The cleanup changes no UID or ReplicaSet, removes the
     # stale key, and from then on a field that the values drop is removed by Helm's next apply.
     def live_object(ns, kind, name):
         return json.loads(subprocess.check_output(ctl + ["-n", ns, "get", kind, name, "--show-managed-fields",
@@ -767,7 +767,10 @@ def exercise(cfg, context):
         return [(ns, kind, name) for ns, kinds in allowlist.items() for kind, names in kinds.items() for name in names]
 
     def identities():
-        return {key: (obj["metadata"]["uid"], obj["metadata"].get("generation"))
+        # A Deployment's generation also counts annotation changes (the apps API strategy compares
+        # spec and annotations), and the cleanup removes last-applied-configuration. Its pod
+        # template does not change, which the unchanged ReplicaSets below show.
+        return {key: (obj["metadata"]["uid"], None if key[1] == "Deployment" else obj["metadata"].get("generation"))
                 for key in companions() for obj in [live_object(*key)]}
 
     def managers_of(ns, kind, name):
@@ -795,7 +798,10 @@ def exercise(cfg, context):
     subprocess.run(["bash", str(root / "scripts/demo/apply-manager-patches.sh"), str(plan_file), str(deployer), context],
                    check=True, stdout=subprocess.DEVNULL)
     assert not [key for key in companions() if companion_managers.MANAGER in managers_of(*key)]
-    assert identities() == before and generator_rollout() == rollout, "Dropping the manager changed an object"
+    after_cleanup = identities()
+    changed = {key: (before[key], after_cleanup.get(key)) for key in before if after_cleanup.get(key) != before[key]}
+    assert not changed and generator_rollout()[1] == rollout[1], ("Dropping the manager changed an object",
+                                                                  changed, rollout, generator_rollout())
     assert "requirements.txt" not in live_object("default", "ConfigMap", "trace-script")["data"]
     assert all(item["patch"] == [] for item in companion_managers.plan(str(deployer), context))
     # The same plan again is stale and refused without a write.

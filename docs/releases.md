@@ -871,19 +871,39 @@ python3 scripts/demo/opensearch_security.py reissue --context <kubeconfig-contex
 ```
 
 It replaces `opensearch/opensearch-security-certs` and `jaeger/opensearch-ca`
-and prints no key. A running Pod keeps the certificates it started with, so with
-the REST port on TLS every client fails to verify a restarted engine, or a
-restarted client fails to verify the running engine, until all of them have
-restarted. Pause the schedule, then restart the OpenSearch Pod, then Jaeger and
-Dashboards (`kubectl -n opensearch rollout restart statefulset/opensearch-cluster-single`,
-then `kubectl -n jaeger rollout restart deployment/jaeger` and
-`kubectl -n opensearch rollout restart deployment/opensearch-dashboards`), and
-run `status`. The index cleaner reads the new copy at its next run.
+and prints no key. It holds the same lock as `rotate`, so only one of them runs
+at a time. If the CA copy cannot be written it puts the previous certificates
+back; if that fails too it says so, and the pair must be reissued again before
+anything restarts. `status` fails while the copy holds another CA than the
+certificates.
+
+The engine and Jaeger read the certificates only at start, but the OpenSearch
+Pod mounts the certificates Secret as a directory, so Kubernetes refreshes the
+files there within about a minute. From then the operator scripts in that Pod
+(`curl --cacert` with the mounted `root-ca.pem`) verify against the new CA while
+the engine still serves the old certificate, and they fail until the engine
+restarts. With the REST port on TLS:
+
+1. Pause the schedule and wait for any running deployment or trace reset, then
+   run `reissue`.
+2. Restart the OpenSearch Pod at once, then Jaeger and Dashboards
+   (`kubectl -n opensearch rollout restart statefulset/opensearch-cluster-single`,
+   then `kubectl -n jaeger rollout restart deployment/jaeger` and
+   `kubectl -n opensearch rollout restart deployment/opensearch-dashboards`).
+   Until all three have restarted, a client fails to verify whichever side has
+   not.
+3. Run `status`, and resume the schedule. The index cleaner reads the new copy
+   at its next run.
+
+`bootstrap` does not create a new CA beside an existing copy: with
+`opensearch-security-certs` lost and `jaeger/opensearch-ca` kept, it refuses,
+and deleting the copy as well lets it create both again.
 
 Before the first deployment with TLS on the REST port, `reissue` is the step
 that gives an older certificate the names a client verifies. While the REST port
-is still plain HTTP nothing reads the new pair until that deployment restarts
-OpenSearch, so reissuing then needs no restart of its own
+is still plain HTTP no client verifies the certificate, and the engine loads the
+new pair only when that deployment restarts it, so reissuing then needs no
+restart of its own
 ([Turning on TLS for the REST port](#turning-on-tls-for-the-rest-port)).
 
 ### Turning on TLS for the REST port
@@ -905,6 +925,10 @@ and upgrades Dashboards and Jaeger to clients that verify it
 3. The run's own checks cover a fresh trace, the engine version through the
    operator's TLS request and the refused anonymous write. The 23:55 UTC index
    cleaner run is the first to show that the cleaner verifies the certificate.
+
+The scripts engine, the fallback after de-adoption, upgrades OpenSearch before
+the OTel Jaeger. When a run selects both, it checks OpenSearch for a fresh trace
+after the Jaeger upgrade rather than before it.
 
 ## Helmfile engine
 

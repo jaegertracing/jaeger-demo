@@ -1,6 +1,8 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
+import io
 import json
 import re
 from pathlib import Path
@@ -199,6 +201,70 @@ class DeploymentTests(unittest.TestCase):
             deploy.deploy_component("opensearch", dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch"))
         self.assertEqual(1, run.call_count)
 
+    def deferred_run(self, jaeger_fails=False, verify_fails=False):
+        """reconcile with OpenSearch and the OTel Jaeger selected; returns (exit code, events)."""
+        events = []
+
+        def component(name, env, verify=True):
+            events.append(("deploy", name, verify))
+            if name == "otel-jaeger" and jaeger_fails:
+                raise subprocess.CalledProcessError(1, "deploy-all.sh")
+
+        def verify(env):
+            events.append(("verify", "opensearch"))
+            if verify_fails:
+                raise subprocess.CalledProcessError(1, "verify_trace.py")
+
+        # Every OTel component: the selection a manual run of the whole stack makes.
+        env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", JAEGER_DEMO_STACK="otel",
+                   JAEGER_OTEL_DEMO_DEPLOY_SCOPE="all")
+        self.assertEqual(["opensearch", "otel-jaeger", "otel-demo"],
+                         deploy.selected_components("otel", "all", "upgrade"))
+        with patch("deploy.resolve_snapshots"), patch("deploy.deploy_component", side_effect=component), \
+                patch("deploy.verify_opensearch", side_effect=verify), patch("deploy.run") as run:
+            code = deploy.reconcile(env)
+        run.assert_not_called()
+        return code, events
+
+    def test_opensearch_is_verified_after_the_otel_jaeger_upgrade_when_both_are_selected(self):
+        # Turning on TLS for the REST port (#219) stops the running Jaeger from writing until it is
+        # upgraded, so a fresh trace can only follow both upgrades.
+        code, events = self.deferred_run()
+        self.assertEqual(0, code)
+        self.assertEqual([("deploy", "opensearch", False), ("deploy", "otel-jaeger", True),
+                          ("verify", "opensearch"), ("deploy", "otel-demo", True)], events)
+
+    def test_a_failed_deferred_verification_fails_opensearch_and_blocks_the_rest(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code, events = self.deferred_run(verify_fails=True)
+        self.assertEqual(1, code)
+        self.assertIn("::error::opensearch:", out.getvalue())
+        self.assertNotIn("::error::otel-jaeger", out.getvalue())
+        # As with a failed OpenSearch upgrade, the components after it are blocked.
+        self.assertNotIn(("deploy", "otel-demo", True), events)
+        self.assertIn("::error::otel-demo: blocked by failed OpenSearch deployment", out.getvalue())
+
+    def test_a_failed_otel_jaeger_upgrade_leaves_opensearch_unverified_and_failed(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code, events = self.deferred_run(jaeger_fails=True)
+        self.assertEqual(1, code)
+        self.assertNotIn(("verify", "opensearch"), events)
+        self.assertIn("::error::opensearch: not verified, because otel-jaeger failed", out.getvalue())
+
+    def test_opensearch_alone_is_still_verified_at_once(self):
+        env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", JAEGER_DEMO_STACK="otel",
+                   JAEGER_OTEL_DEMO_DEPLOY_SCOPE="opensearch")
+        with patch("deploy.deploy_component") as component, patch("deploy.verify_opensearch") as verify:
+            self.assertEqual(0, deploy.reconcile(env))
+        component.assert_called_once_with("opensearch", env)
+        verify.assert_not_called()  # deploy_component runs it, with its default verify=True
+
+    @patch("deploy.run")
+    def test_an_opensearch_upgrade_without_verification_runs_only_the_stack_script(self, run):
+        deploy.deploy_component("opensearch", dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch"), verify=False)
+        self.assertEqual(1, run.call_count)
+        self.assertTrue(run.call_args.args[0][1].endswith("deploy-all.sh"))
+
     @patch("deploy.run")
     def test_snapshot_exports_are_loaded_for_the_event_that_ran(self, run):
         def export(*args, **kwargs):
@@ -381,7 +447,9 @@ class CompanionGuardTests(unittest.TestCase):
 
     def setUp(self):
         self.calls = []
-        for name in ("deploy_component", "resolve_snapshots", "handover.preflight"):
+        # verify_opensearch is part of a component deployment: deploy_component runs it, or reconcile
+        # does after the OTel Jaeger when both are selected.
+        for name in ("deploy_component", "verify_opensearch", "resolve_snapshots", "handover.preflight"):
             patcher = patch("deploy." + name)
             setattr(self, name.split(".")[-1], patcher.start())
             self.addCleanup(patcher.stop)

@@ -24,7 +24,10 @@ DASHBOARDS = yaml.safe_load((ROOT / "examples/otel-demo/opensearch-dashboard-val
 SECRETS = [(namespace, name) for namespace, name, _keys, _reader in security.secret_rows()]
 USERS = ("opensearch", "opensearch-internal-users")
 CERTIFICATES = ("opensearch", "opensearch-security-certs")
+CA_COPY = ("jaeger", "opensearch-ca")
 IMAGE = "docker.io/opensearchproject/opensearch:3.10.0"
+NEW_CERTIFICATES = {"root-ca.pem": b"new-ca-bytes", "node.pem": b"new-certificate-bytes",
+                    "node-key.pem": b"new-private-key-bytes"}
 FAKE_CERTIFICATES = {"root-ca.pem": b"fixture-ca-bytes", "node.pem": b"fixture-certificate-bytes",
                      "node-key.pem": b"fixture-private-key-bytes"}
 
@@ -80,7 +83,7 @@ class Cluster:
             return name if data is not None else ""
         if output == security.KEY_NAMES:
             return "".join(key + "\n" for key, value in data.items() if value)
-        return data[re.fullmatch(r"jsonpath=\{\.data\.([\w\\.]+)\}", output).group(1).replace("\\", "")]
+        return data[re.fullmatch(r"jsonpath=\{\.data\.([\w\\.-]+)\}", output).group(1).replace("\\", "")]
 
     def creates(self):
         return [json.loads(body) for _context, args, body in self.calls if args[:1] == ["create"]]
@@ -198,11 +201,21 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(security.Refused, "internal users exist but Secret opensearch/opensearch-operator-curl"):
             bootstrap(cluster)
         self.assertEqual([], cluster.creates())
-        # The certificates are independent of the accounts and can be created again alone.
+        # A new CA beside the clients' old copy would leave Jaeger unable to verify the engine.
         cluster = Cluster()
         bootstrap(cluster)
         del cluster.secrets[CERTIFICATES]
-        self.assertEqual("created", bootstrap(cluster)[CERTIFICATES])
+        cluster.calls.clear()
+        with self.assertRaisesRegex(security.Refused, "jaeger/opensearch-ca exists but opensearch/opensearch-security-certs "
+                                                      "is absent"):
+            bootstrap(cluster, make_certificates=lambda: NEW_CERTIFICATES)
+        self.assertEqual([], cluster.creates())
+        # The certificates are independent of the accounts: with the copy gone too, both are created again, as a pair.
+        del cluster.secrets[CA_COPY]
+        result = bootstrap(cluster, make_certificates=lambda: NEW_CERTIFICATES)
+        self.assertEqual(("created", "created"), (result[CERTIFICATES], result[CA_COPY]))
+        self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+        self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
 
     def test_a_password_this_script_did_not_create_is_not_read_into_a_hash(self):
         operator = next(a for a in security.ACCOUNTS if a.user == "demo-operator")
@@ -457,7 +470,7 @@ class RotateTests(unittest.TestCase):
         def hash_while_another_starts(values):
             # While jaeger's rotation hashes, an administrator starts demo-operator's.
             with self.assertRaisesRegex(security.Refused, "ConfigMap opensearch/opensearch-security-rotation exists: "
-                                                          "another rotation is running") as raised:
+                                                          "another rotation or reissue is running") as raised:
                 security.rotate("fixture", "demo-operator", run=cluster, hasher=lambda v: ["$2y$12$" + "o" * 53])
             second.append(str(raised.exception))
             return ["$2y$12$" + "j" * 53]
@@ -501,6 +514,92 @@ class RotateTests(unittest.TestCase):
             security.rotate("fixture", "jaeger", run=cluster)
         self.assertEqual([], cluster.requests)
         self.assertEqual({account.user for account in security.ACCOUNTS}, set(security.RESTART))
+
+
+class ReissueTests(unittest.TestCase):
+    def issued(self):
+        cluster = Cluster()
+        bootstrap(cluster)
+        cluster.calls.clear()
+        return cluster
+
+    def reissue(self, cluster):
+        return security.reissue("fixture", run=cluster, make_certificates=lambda: NEW_CERTIFICATES)
+
+    def test_the_pair_and_the_clients_copy_are_replaced_together_under_the_lock(self):
+        cluster = self.issued()
+        self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "replaced"}, self.reissue(cluster))
+        self.assertEqual({key: value.decode() for key, value in NEW_CERTIFICATES.items()},
+                         {key: cluster.value(CERTIFICATES, key) for key in NEW_CERTIFICATES})
+        self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+        steps = ["lock" if "configmap" in args and "create" in args else "unlock" if "configmap" in args
+                 else "write" if args[:1] in (["replace"], ["create"]) else None for _c, args, _b in cluster.calls]
+        steps = [step for step in steps if step]
+        self.assertEqual(["lock", "write", "write", "unlock"], steps)
+        self.assertEqual(set(), cluster.locks)
+
+    def test_an_absent_copy_is_created(self):
+        cluster = self.issued()
+        del cluster.secrets[CA_COPY]
+        self.assertEqual({CERTIFICATES: "replaced", CA_COPY: "created"}, self.reissue(cluster))
+        self.assertEqual("new-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+
+    def test_a_second_run_while_one_holds_the_lock_changes_nothing(self):
+        cluster = self.issued()
+        cluster.locks.add(security.LOCK)
+        before = dict(cluster.secrets)
+        with self.assertRaisesRegex(security.Refused, "another rotation or reissue is running, or one was interrupted. "
+                                                      "Nothing was changed"):
+            self.reissue(cluster)
+        self.assertEqual(before, cluster.secrets)
+        self.assertEqual({security.LOCK}, cluster.locks)
+
+    def test_a_failed_copy_restores_the_previous_certificates(self):
+        cluster = self.issued()
+        before = dict(cluster.secrets)
+        cluster.unreplaceable.add(CA_COPY)
+        with self.assertRaisesRegex(security.Refused, "could not be written; the previous certificates were restored"):
+            self.reissue(cluster)
+        self.assertEqual(before, cluster.secrets)
+        self.assertEqual(set(), cluster.locks)
+
+    def test_a_failed_restoration_says_the_pair_does_not_match(self):
+        cluster = self.issued()
+        cluster.unreplaceable.add(CA_COPY)
+        cluster.replace_budget[CERTIFICATES] = 1
+        with self.assertRaisesRegex(security.Refused, "NOT restored in opensearch/opensearch-security-certs.*"
+                                                      "Run reissue again before anything restarts"):
+            self.reissue(cluster)
+        self.assertEqual("new-ca-bytes", cluster.value(CERTIFICATES, "root-ca.pem"))
+        self.assertEqual("fixture-ca-bytes", cluster.value(CA_COPY, "ca-cert.pem"))
+
+    def test_a_failed_first_write_changes_nothing(self):
+        cluster = self.issued()
+        before = dict(cluster.secrets)
+        cluster.unreplaceable.add(CERTIFICATES)
+        with self.assertRaisesRegex(security.Refused, "could not be replaced; nothing was changed"):
+            self.reissue(cluster)
+        self.assertEqual(before, cluster.secrets)
+
+    def test_missing_certificates_or_an_incomplete_copy_are_refused_before_the_lock(self):
+        for label, change in (("no certificates", lambda c: c.secrets.pop(CERTIFICATES)),
+                              ("incomplete copy", lambda c: c.secrets.__setitem__(CA_COPY, {"ca-cert.pem": ""}))):
+            cluster = self.issued()
+            change(cluster)
+            with self.subTest(label), self.assertRaises(security.Refused):
+                self.reissue(cluster)
+            self.assertFalse(any("configmap" in args or args[:1] == ["replace"] for _c, args, _b in cluster.calls))
+
+    def test_status_fails_while_the_copy_holds_another_ca(self):
+        cluster = self.issued()
+        cluster.secrets[CA_COPY] = {"ca-cert.pem": base64.b64encode(b"old-ca-bytes").decode()}
+        with patch.object(security, "kubectl", cluster), \
+                patch.object(security, "certificate_names", return_value=list(security.NODE_NAMES)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, security.main(["status", "--context", "fixture"]))
+        self.assertIn("jaeger/opensearch-ca does not hold the CA of opensearch/opensearch-security-certs: run reissue",
+                      out.getvalue())
+        self.assertNotIn("old-ca-bytes", out.getvalue())
 
 
 class CommandTests(unittest.TestCase):

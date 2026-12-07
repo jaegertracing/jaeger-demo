@@ -4,7 +4,7 @@
 
 """Plan the removal of the kubectl-client-side-apply field manager from the adopted companions.
 
-The deploy scripts created the twelve allowlisted companion objects with `kubectl apply`, so the
+The deploy scripts created the twelve adopted companion objects with `kubectl apply`, so the
 field manager kubectl-client-side-apply owns the fields that apply set. A companion release is
 stored with server-side apply, and a field that a manifest later drops stays on the object while
 another manager still owns it (#228). This plan drops that manager's entry from

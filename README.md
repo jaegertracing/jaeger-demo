@@ -52,6 +52,7 @@ Helm release. Routes and TLS issuers come from the Ingress manifests listed abov
 flowchart LR
     visitors(("Visitors"))
     redirect["https#58;//www#46;jaegertracing#46;io/demo/"]
+    refused["403 from the ingress"]
 
     subgraph cluster["OKE cluster (externally owned)"]
         certs["cert-manager and letsencrypt-prod issuers<br/>(externally owned)"]
@@ -86,6 +87,7 @@ flowchart LR
     ingress -- "jaeger.demo.jaegertracing.io" --> otel_jaeger
     ingress -- "hotrod.demo.jaegertracing.io" --> otel_hotrod
     ingress -- "opensearch.demo.jaegertracing.io" --> dashboards
+    ingress -. "opensearch.demo.jaegertracing.io/api/ui_metric<br/>and /w/#42;/api/ui_metric" .-> refused
     ingress -- "shop.demo.jaegertracing.io" --> shop
 ```
 

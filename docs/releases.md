@@ -770,14 +770,15 @@ REST port is refused.
   namespaces with the Secrets, so it creates the namespaces and runs `bootstrap`
   again before it installs anything
   ([OpenSearch credentials](../examples/otel-demo/README.md#opensearch-credentials)).
-- **Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage
-  counters with the server's own identity (`kibanaserver`), and no Dashboards
-  setting removes the route. A visitor can add small counter documents, under
-  names the visitor chooses, to the Dashboards index. It cannot change or delete
-  an object, and the trace indices are unaffected. The maintainer accepted this
-  for [#42](https://github.com/jaegertracing/jaeger-demo/issues/42) on November
-  30, 2026; [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)
-  tracks refusing the route at the public boundary.
+- **The usage-counter route.** `POST /api/ui_metric/report` on Dashboards
+  stores usage counters with the server's own identity (`kibanaserver`), which
+  the visitor's role does not cover, and no Dashboards setting removes the route.
+  The Ingress `opensearch/opensearch-demo-refused-routes` refuses it with 403 at
+  the public boundary, with and without a `/w/<id>/` workspace prefix, and
+  `stack_health.py --stack otel` probes both forms
+  ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). Its probes
+  send a body Dashboards rejects, so a probe that reaches an open route stores
+  nothing. Browsers that still report usage get the same 403.
 
 ### Enabling the security plugin
 

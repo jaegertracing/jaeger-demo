@@ -19,16 +19,16 @@ jobs:
     if: github.repository == 'jaegertracing/jaeger-demo' && (github.event_name != 'schedule' || vars.DEMO_SMOKE_ENABLED == 'true')
     runs-on: ubuntu-latest
     # Worst case: each stack check is 3 attempts with a 20 s pause between
-    # them. One stack_health.py run makes 9 requests on the OCI stack and 11 on
+    # them. One stack_health.py run makes 9 requests on the OCI stack and 13 on
     # the OTel stack, whose Dashboards page read is also redirected three times
     # through the anonymous sign-in. Each has a 15 s socket timeout, so about
-    # 135 s and 210 s, and an attempt is killed after 150 s and 225 s. That is
-    # 3 * 150 + 2 * 20 = 490 s for OCI and 3 * 225 + 2 * 20 = 715 s for OTel,
-    # together 1205 s, about 20.1 minutes. The alert decision is capped at 30 s
+    # 135 s and 240 s, and an attempt is killed after 150 s and 255 s. That is
+    # 3 * 150 + 2 * 20 = 490 s for OCI and 3 * 255 + 2 * 20 = 805 s for OTel,
+    # together 1295 s, about 21.6 minutes. The alert decision is capped at 30 s
     # for the run list plus 60 s for the helper, and checkout and the Slack
-    # post add about a minute, so the worst case is about 1355 s of the 1500 s
+    # post add about a minute, so the worst case is about 1445 s of the 1560 s
     # limit, which leaves a margin of about two minutes.
-    timeout-minutes: 25
+    timeout-minutes: 26
     # actions: read lets the alert decision list earlier runs of this workflow.
     permissions:
       actions: read
@@ -58,7 +58,7 @@ jobs:
       if: ${{ !cancelled() }}
       run: |
         for attempt in 1 2 3; do
-          if timeout 225 python3 scripts/demo/stack_health.py --stack otel; then
+          if timeout 255 python3 scripts/demo/stack_health.py --stack otel; then
             exit 0
           fi
           echo "::warning::The otel check failed (attempt $attempt of 3)"

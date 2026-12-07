@@ -28,7 +28,8 @@ class CompanionTest(unittest.TestCase):
 
     def test_all_named_resources_render_legacy_inputs_with_keep(self):
         inputs = source_values()
-        expected_counts = {"default": 6, "jaeger": 4, "opensearch": 1, "otel-demo": 1}
+        # opensearch holds the adopted Ingress and the one that refuses the usage-counter route (#220).
+        expected_counts = {"default": 6, "jaeger": 4, "opensearch": 2, "otel-demo": 1}
         self.assertEqual(expected_counts.keys(), inputs["companions"].keys())
         for ns, values in inputs["companions"].items():
             with self.subTest(namespace=ns):
@@ -155,7 +156,9 @@ class CompanionTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, json.dumps(value))
         with patch.object(ownership.subprocess, "run", side_effect=read):
             plans = ownership.plan("fixture", "fixture")
-        self.assertEqual(len(set(seen)), 12)
+        # The twelve adopted objects and opensearch-demo-refused-routes (#220), which Helm creates
+        # with this metadata already, so its plan is empty once it exists.
+        self.assertEqual(len(set(seen)), 13)
         for item in plans:
             commands = item["patch"]
             self.assertEqual(commands[:2], [
@@ -268,12 +271,13 @@ class CompanionTest(unittest.TestCase):
             owned = True
             seen.clear()
             release = ownership.release_plan("fixture", "fixture", record)
-            self.assertEqual((12, 12), (len(release), len(set(seen))))
+            self.assertEqual((13, 13), (len(release), len(set(seen))))
             self.assertTrue(all(item["patch"] for item in release))
             seen.clear()
             scoped = ownership.release_plan("fixture", "fixture", record, "opensearch")
-            self.assertEqual([("opensearch", "Ingress", "opensearch-demo-ingress")], seen)
-            self.assertEqual(1, len(scoped))
+            self.assertEqual([("opensearch", "Ingress", "opensearch-demo-ingress"),
+                              ("opensearch", "Ingress", "opensearch-demo-refused-routes")], seen)
+            self.assertEqual(2, len(scoped))
             seen.clear()
             for changed in (plans + plans[:1], plans + [dict(plans[0], name="kubernetes")],
                             [dict(plans[0], namespace="kube-system")], [dict(plans[0], kind="Secret")]):

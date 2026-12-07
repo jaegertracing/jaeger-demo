@@ -6,6 +6,7 @@ import io
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import re
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -36,7 +37,7 @@ def trace(service, at, kind=None, *more):
 
 DISPATCHED = b'{"Driver":"T727756C","ETA":120000000000}'
 # The requests of one run of each stack. smoke_workflow_test.py budgets the smoke check by them.
-REQUESTS_PER_RUN = {"oci": 9, "otel": 11}
+REQUESTS_PER_RUN = {"oci": 9, "otel": 13}
 
 
 REFUSAL = ("no permissions for [indices:data/write/index] and User [name=opendistro_security_anonymous, "
@@ -50,6 +51,15 @@ def refused_write(message=REFUSAL, url=None, code=403, body=None):
     return urllib.error.HTTPError(url or stack_health.WRITE_PROBE, code, "Forbidden", None, io.BytesIO(body))
 
 
+INGRESS_PAGE = (b"<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n"
+                b"<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n")
+
+
+def ingress_refused(url, code=403, body=INGRESS_PAGE):
+    """What ingress-nginx answers for a path its deny list refuses."""
+    return urllib.error.HTTPError(url, code, "Forbidden", None, io.BytesIO(body))
+
+
 def public_stack(stack, spans, metrics, functional=DISPATCHED):
     """A read() for one stack: spans are the service's (time, kind) pairs, metrics answers the SPM
     queries, and functional is the body of the stack's functional request or the error it raises."""
@@ -61,6 +71,8 @@ def public_stack(stack, spans, metrics, functional=DISPATCHED):
         parts = urlsplit(url)
         if url == stack_health.WRITE_PROBE and post == stack_health.WRITE_PROBE_BODY:
             raise refused_write()
+        if url in stack_health.USAGE_PROBES and post == stack_health.USAGE_PROBE_BODY:
+            raise ingress_refused(url)
         assert post is None, url
         if url == base + ("/" if stack == "oci" else "/search"):
             return ui
@@ -176,6 +188,11 @@ class StackHealthTests(unittest.TestCase):
                     # The page read that signs the client in comes first.
                     self.assertIn(stack_health.DASHBOARDS + "/", seen[:-1])
                     raise refused_write()
+                if url in stack_health.USAGE_PROBES:
+                    self.assertEqual("otel", stack)
+                    self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
+                    self.assertIn(stack_health.WRITE_PROBE, seen[:-1])
+                    raise ingress_refused(url)
                 self.assertIsNone(post)
                 if url == base + ("/" if stack == "oci" else "/search"):
                     return ui
@@ -396,6 +413,49 @@ class StackHealthTests(unittest.TestCase):
         # The OCI stack has no Dashboards, so it sends no write.
         self.assertTrue(stack_health.WRITE_PROBE.startswith(stack_health.DASHBOARDS + "/api/saved_objects/"))
         self.assertIn(stack_health.DASHBOARDS + "/", stack_health.PAGES["otel"])
+
+    def test_the_ingress_must_refuse_the_usage_counter_route_with_and_without_a_workspace(self):
+        now = datetime.now(timezone.utc)
+        healthy = public_stack("otel", [(now - timedelta(seconds=20), SERVER)],
+                               lambda name, query: json.dumps(metric(now - timedelta(minutes=2), 1)).encode())
+        self.assertEqual(("/api/ui_metric/report", "/w/observability/api/ui_metric/report"),
+                         tuple(urlsplit(probe).path for probe in stack_health.USAGE_PROBES))
+        for probe in stack_health.USAGE_PROBES:
+            self.assertEqual(stack_health.DASHBOARDS, probe[:len(stack_health.DASHBOARDS)])
+        # Dashboards validates the body before it stores anything and answers {} with 400.
+        self.assertEqual({}, json.loads(stack_health.USAGE_PROBE_BODY))
+
+        def answering(target, outcome):
+            def read(url, post=None):
+                if url != target:
+                    return healthy(url, post)
+                self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            return read
+
+        dashboards_error = json.dumps({"statusCode": 403, "error": "Forbidden", "message": "x"}).encode()
+        for target in stack_health.USAGE_PROBES:
+            # The route reached Dashboards (accepted, rejected body, no session, missing route) or a
+            # 403 came from Dashboards or OpenSearch, another host or plain http.
+            for label, outcome in (("accepted", b"{}"),
+                                   ("bad request", ingress_refused(target, 400, b'{"statusCode":400}')),
+                                   ("no session", ingress_refused(target, 401, b'{"statusCode":401}')),
+                                   ("not found", ingress_refused(target, 404, b'{"statusCode":404}')),
+                                   ("error page", ingress_refused(target, 502)),
+                                   ("dashboards 403", ingress_refused(target, body=dashboards_error)),
+                                   ("opensearch 403", refused_write(url=target)),
+                                   ("another host", ingress_refused("https://login.example.org/denied")),
+                                   ("plain http", ingress_refused(target.replace("https:", "http:")))):
+                with self.subTest(target=target, case=label), \
+                        self.assertRaisesRegex(ValueError, "The ingress did not refuse " + re.escape(urlsplit(target).path)):
+                    stack_health.check("otel", answering(target, outcome))
+            # The ingress page, an empty body or any other non-JSON body is the ingress refusing it.
+            for label, body in (("nginx page", INGRESS_PAGE), ("empty", b""), ("a list", b"[]")):
+                with self.subTest(target=target, refused=label):
+                    self.assertTrue(stack_health.check("otel", answering(target, ingress_refused(target, body=body)))
+                                    ["uiTrackingMatched"])
 
     def test_reads_keep_the_session_cookie_and_a_write_carries_the_dashboards_headers(self):
         sent = []

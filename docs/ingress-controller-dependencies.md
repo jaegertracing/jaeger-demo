@@ -18,9 +18,9 @@ cert-manager, public routes or certificate issuers. The
 | Existing replacement plan | None. No replacement is planned in this migration |
 | Replacement choice and timing relative to Helmfile adoption | Decided: keep the current ingress-nginx controller as an accepted risk for this public demo. Revisit if an exploitable ingress-nginx CVE is published or when the cluster is rebuilt |
 
-## Five source Ingress objects
+## Six source Ingress objects
 
-All five specify `ingressClassName: nginx`. The OCI file omits a namespace;
+All six specify `ingressClassName: nginx`. The OCI file omits a namespace;
 [companion inputs](../scripts/demo/companion_values.py) place its objects in
 `default`. The other three files explicitly name their namespaces.
 
@@ -30,6 +30,7 @@ All five specify `ingressClassName: nginx`. The OCI file omits a namespace;
 | `default/jaeger-root-redirect` | [OCI ingress](../examples/oci/ingress.yaml) | `demo.jaegertracing.io`: `/`, `Prefix` | `demo-jaeger-tls` |
 | `jaeger/jaeger-demo-ingress` | [Jaeger ingress](../examples/otel-demo/ingress/ingress-jaeger.yaml) | `jaeger.demo.jaegertracing.io` and `hotrod.demo.jaegertracing.io`: `/`, `Prefix` | `jaeger-demo-tls` |
 | `opensearch/opensearch-demo-ingress` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/`, `Prefix` | `opensearch-demo-tls` |
+| `opensearch/opensearch-demo-refused-routes` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/api/ui_metric` and `/w/[^/]+/api/ui_metric`, `ImplementationSpecific` | `opensearch-demo-tls` |
 | `otel-demo/otel-demo-ingress` | [Shop ingress](../examples/otel-demo/ingress/ingress-otel-demo.yaml) | `shop.demo.jaegertracing.io`: `/`, `Prefix` | `otel-demo-tls` |
 
 The OCI paths route to `jaeger-query:16686`, `prometheus-grafana:80` and
@@ -38,6 +39,19 @@ The OCI paths route to `jaeger-query:16686`, `prometheus-grafana:80` and
 `https://www.jaegertracing.io/demo/`; its source declares a backend but intends
 the redirect to take precedence. A replacement must verify actual redirect
 behavior rather than assuming another controller understands that annotation.
+
+`opensearch-demo-refused-routes` refuses the Dashboards usage-counter route
+([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)) with two more
+ingress-nginx annotations. `nginx.ingress.kubernetes.io/denylist-source-range`
+is `0.0.0.0/0,::/0`, so the controller answers 403 to every client.
+`nginx.ingress.kubernetes.io/use-regex` makes its paths regular expressions,
+because Dashboards accepts any workspace ID in `/w/<id>/`; ingress-nginx then
+matches every path of `opensearch.demo.jaegertracing.io` as a case-insensitive
+regular expression, the `/` path of `opensearch-demo-ingress` included. Its
+backend, `opensearch-dashboards:5601`, is never reached. It has no cert-manager
+annotation and shares the certificate the other OpenSearch Ingress requests. A
+replacement must refuse the same paths, matched after path normalization, and
+`scripts/demo/stack_health.py --stack otel` checks that it does.
 
 The other source backends are `jaeger-query-clusterip:16686` and
 `jaeger-hotrod:80`, `opensearch-dashboards:5601`, and `frontend-proxy:8080`.
@@ -63,7 +77,7 @@ preserves issuance.
 ## Existing controls to preserve
 
 [Companion input generation](../scripts/demo/companion_values.py) includes the
-five Ingresses but does not include either issuer manifest. Moving application
+six Ingresses but does not include either issuer manifest. Moving application
 routes is therefore not the same operation as changing the externally managed
 issuer/controller configuration.
 

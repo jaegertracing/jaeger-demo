@@ -24,6 +24,12 @@ ROOT = Path(__file__).resolve().parents[2]
 DASHBOARDS = "https://opensearch.demo.jaegertracing.io"
 WRITE_PROBE = DASHBOARDS + "/api/saved_objects/index-pattern/jaeger-demo-read-only-probe"
 WRITE_PROBE_BODY = b'{"attributes":{"title":"jaeger-demo-read-only-probe"}}'
+# Dashboards stores usage counters posted to this route with its own identity, not the visitor's,
+# so OpenSearch cannot refuse them; the ingress opensearch-demo-refused-routes does (#220), with
+# and without a workspace prefix. The probe body is one Dashboards rejects with 400, so a probe
+# that reaches an open route stores nothing.
+USAGE_PROBES = (DASHBOARDS + "/api/ui_metric/report", DASHBOARDS + "/w/observability/api/ui_metric/report")
+USAGE_PROBE_BODY = b"{}"
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 STACKS = {
     "oci": ("https://demo.jaegertracing.io/jaeger", "frontend"),
@@ -90,6 +96,23 @@ def anonymous_refusal(error):
         return False
     return (isinstance(message, str) and message.startswith("no permissions for [indices:data/write/")
             and "User [name=opendistro_security_anonymous," in message)
+
+
+def ingress_refusal(error):
+    """Whether a 403 came from the ingress on the Dashboards host, not from Dashboards or OpenSearch.
+
+    Dashboards answers every error, OpenSearch's refusals included, as a JSON object with a
+    statusCode; the ingress answers with its own page.
+    """
+    answered = urllib.parse.urlsplit(error.url or "")
+    expected = urllib.parse.urlsplit(DASHBOARDS)
+    if error.code != 403 or (answered.scheme, answered.netloc) != (expected.scheme, expected.netloc):
+        return False
+    try:
+        body = json.loads(error.read(65536))
+    except (ValueError, AttributeError, OSError):
+        return True
+    return not (isinstance(body, dict) and "statusCode" in body)
 
 
 def fetch(url, *, timeout=15, post=None):
@@ -217,6 +240,14 @@ def check(stack, read=fetch, *, tracking=None, since=None):
             refused = error.code == 403 and anonymous_refusal(error)
         if not refused:
             raise ValueError("The public OpenSearch Dashboards did not refuse an anonymous write")
+        for probe in USAGE_PROBES:
+            refused = False
+            try:
+                read(probe, post=USAGE_PROBE_BODY)
+            except urllib.error.HTTPError as error:
+                refused = ingress_refusal(error)
+            if not refused:
+                raise ValueError(f"The ingress did not refuse {urllib.parse.urlsplit(probe).path}")
     catalog = json.loads(read(base + "/api/v3/services"))
     services = catalog.get("services", [])
     if "error" in catalog or not isinstance(services, list) or not all(isinstance(s, str) for s in services):

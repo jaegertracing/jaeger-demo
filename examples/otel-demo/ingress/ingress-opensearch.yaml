@@ -25,3 +25,51 @@ spec:
     - hosts:
         - opensearch.demo.jaegertracing.io
       secretName: opensearch-demo-tls
+---
+# Refuses the Dashboards usage-counter route, POST /api/ui_metric/report, with
+# and without a workspace prefix (#220). Dashboards stores what a visitor posts
+# there under its own service identity, which the visitor's read-only OpenSearch
+# role does not cover, so the ingress refuses it instead.
+#
+# - denylist-source-range answers 403 to every address, including a client
+#   that sends its own X-Forwarded-For.
+# - use-regex is needed for the workspace form, because Dashboards accepts any
+#   workspace ID in /w/<id>/. ingress-nginx then matches every path of this
+#   host as a case-insensitive regular expression, the "/" path of the Ingress
+#   above included, which still matches every request. The controller matches
+#   the normalized path (decoded, dot segments resolved, slashes merged), so an
+#   encoded or padded form of the route is refused too.
+# - No cert-manager annotation: the Ingress above requests the certificate
+#   this one shares.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opensearch-demo-refused-routes
+  namespace: opensearch
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/denylist-source-range: 0.0.0.0/0,::/0
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: opensearch.demo.jaegertracing.io
+      http:
+        paths:
+          - path: /api/ui_metric
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: opensearch-dashboards
+                port:
+                  number: 5601
+          - path: /w/[^/]+/api/ui_metric
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: opensearch-dashboards
+                port:
+                  number: 5601
+  tls:
+    - hosts:
+        - opensearch.demo.jaegertracing.io
+      secretName: opensearch-demo-tls

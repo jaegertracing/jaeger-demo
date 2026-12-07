@@ -218,7 +218,8 @@ class ManagerPatchTest(unittest.TestCase):
     def test_the_plan_reads_every_allowlisted_object_with_its_managed_fields(self):
         allowlist = yaml.safe_load(managers.ALLOWLIST.read_text())
         expected = [(ns, kind, name) for ns, kinds in allowlist.items() for kind, names in kinds.items() for name in names]
-        self.assertEqual(12, len(expected))
+        # Twelve adopted objects and opensearch-demo-refused-routes, which Helm created (#220).
+        self.assertEqual(13, len(expected))
         read = []
 
         def fake_read(kubeconfig, context, ns, kind, name):

@@ -133,6 +133,18 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Security
 
+- A new Ingress, `opensearch/opensearch-demo-refused-routes`, refuses the
+  OpenSearch Dashboards usage-counter route, `/api/ui_metric/report`, with 403 at
+  the public boundary, with and without a `/w/<id>/` workspace prefix.
+  Dashboards stored what a visitor posted there under its own identity, so the
+  visitor's read-only role did not cover it. It uses the ingress-nginx
+  `use-regex` and `denylist-source-range` annotations, and the next deploy
+  creates it in the `opensearch/demo-resources` release.
+  `stack_health.py --stack otel` now requires that refusal for both forms, so
+  the smoke check fails until the Ingress is deployed; its OTel step limit is
+  255 seconds and its job limit 26 minutes
+  ([#254](https://github.com/jaegertracing/jaeger-demo/pull/254),
+  fixes [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 - The OpenSearch REST port serves TLS, and every client verifies it: Jaeger and
   its index cleaner against the new `jaeger/opensearch-ca` Secret, Dashboards and
   the operator scripts against the bootstrapped `root-ca.pem`. The node

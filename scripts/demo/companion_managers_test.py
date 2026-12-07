@@ -78,11 +78,27 @@ class ManagerPatchTest(unittest.TestCase):
         patch = managers.manager_patch("default", "ConfigMap", "trace-script", live)
         self.assertNotIn("/data/requirements.txt", [op["path"] for op in patch])
 
+    def test_a_field_outside_data_labels_and_annotations_keeps_its_value_and_is_listed(self):
+        live = config_map()
+        live["metadata"]["managedFields"][0]["fieldsV1"]["f:spec"] = {"f:progressDeadlineSeconds": {}}
+        patch, unowned = managers.analyse("default", "ConfigMap", "trace-script", live)
+        self.assertEqual(["spec.progressDeadlineSeconds"], unowned)
+        self.assertNotIn("/spec/progressDeadlineSeconds", [op["path"] for op in patch])
+        self.assertEqual(managers.manager_patch("default", "ConfigMap", "trace-script", config_map()), patch)
+
     def test_refuses_what_it_cannot_patch_safely(self):
         cases = {}
-        spec_only = config_map()
-        spec_only["metadata"]["managedFields"][0]["fieldsV1"]["f:spec"] = {"f:replicas": {}}
-        cases["a spec field only the manager owns"] = spec_only
+        rendered_key = config_map()
+        # A client-side update took the rendered key from Helm: never remove what the render sets.
+        rendered_key["metadata"]["managedFields"][1]["fieldsV1"]["f:data"] = {}
+        cases["a key the reviewed render sets"] = rendered_key
+        protected = config_map()
+        protected["metadata"]["managedFields"][2]["fieldsV1"] = {}
+        protected["metadata"]["managedFields"][0]["fieldsV1"]["f:metadata"]["f:annotations"]["f:helm.sh/resource-policy"] = {}
+        cases["Helm's ownership metadata"] = protected
+        unapplied = config_map()
+        unapplied["metadata"]["managedFields"][1]["operation"] = "Update"
+        cases["no server-side apply by Helm"] = unapplied
         alone = config_map()
         alone["metadata"]["managedFields"] = alone["metadata"]["managedFields"][:1]
         cases["no other manager"] = alone
@@ -119,16 +135,54 @@ class ManagerPatchTest(unittest.TestCase):
         self.assertIn('"--show-managed-fields"', source)
 
 
+class VerifyTest(unittest.TestCase):
+    def setUp(self):
+        self.live = config_map()
+        self.read = lambda kubeconfig, context, ns, kind, name: copy.deepcopy(self.live)
+        self.item = {"namespace": "default", "kind": "ConfigMap", "name": "trace-script",
+                     "patch": managers.manager_patch("default", "ConfigMap", "trace-script", self.live), "unowned": []}
+
+    def test_accepts_the_plan_it_would_make_again(self):
+        self.assertEqual(1, managers.verify("cfg", "ctx", [self.item], read=self.read))
+
+    def test_refuses_any_plan_it_would_not_make_from_the_live_object(self):
+        def item(change):
+            changed = copy.deepcopy(self.item)
+            change(changed)
+            return [changed]
+
+        cases = {
+            "an extra operation": item(lambda i: i["patch"].append({"op": "remove", "path": "/spec/replicas"})),
+            "Helm dropped from the managers": item(lambda i: i["patch"][2].update(value=i["patch"][2]["value"][1:])),
+            "a second replacement": item(lambda i: i["patch"].append(dict(i["patch"][2], value=[]))),
+            "an object outside the allowlist": item(lambda i: i.update(name="jaeger-demo-deployment-revisions")),
+            "an unknown key": item(lambda i: i.update(command="rm")),
+            "the same object twice": [self.item, self.item],
+            "nothing": [],
+        }
+        for name, plan in cases.items():
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                managers.verify("cfg", "ctx", plan, read=self.read)
+        # A plan made before another write differs from a plan of the live object now.
+        self.live["metadata"]["resourceVersion"] = "43"
+        with self.assertRaisesRegex(ValueError, "plan again"):
+            managers.verify("cfg", "ctx", [self.item], read=self.read)
+
+
 class ApplyScriptTest(unittest.TestCase):
-    def run_script(self, plan):
+    def run_script(self, plan, raw=None):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
-            (temp / "plan.json").write_text(json.dumps(plan))
+            (temp / "plan.json").write_text(raw if raw is not None else json.dumps(plan))
+            (temp / "live.json").write_text(json.dumps(config_map()))
             stub = temp / "bin" / "kubectl"
             stub.parent.mkdir()
-            stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$CALLS"\n')
+            # Reads answer with the live ConfigMap; every other call is a write, recorded.
+            stub.write_text('#!/usr/bin/env bash\ncase " $* " in *" get "*) cat "$LIVE"; exit 0 ;; esac\n'
+                            'printf "%s\\n" "$*" >> "$CALLS"\n')
             stub.chmod(0o755)
-            env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", CALLS=str(temp / "calls"))
+            env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", CALLS=str(temp / "calls"),
+                       LIVE=str(temp / "live.json"))
             result = subprocess.run(["bash", str(SCRIPT), str(temp / "plan.json"), "cfg", "ctx"], env=env,
                                     capture_output=True, text=True)
             calls = (temp / "calls").read_text().splitlines() if (temp / "calls").exists() else []
@@ -137,8 +191,7 @@ class ApplyScriptTest(unittest.TestCase):
     def planned(self):
         live = config_map()
         return [{"namespace": "default", "kind": "ConfigMap", "name": "trace-script",
-                 "patch": managers.manager_patch("default", "ConfigMap", "trace-script", live)},
-                {"namespace": "jaeger", "kind": "Service", "name": "jaeger-query-clusterip", "patch": []}]
+                 "patch": managers.manager_patch("default", "ConfigMap", "trace-script", live)}]
 
     def test_applies_each_nonempty_patch_once(self):
         result, calls = self.run_script(self.planned())
@@ -160,14 +213,26 @@ class ApplyScriptTest(unittest.TestCase):
             "an empty manager list": lambda p: p[2].update(value=[]),
             "a nested data path": lambda p: p.append({"op": "remove", "path": "/data/a/b"}),
             "the replace out of order": lambda p: p.insert(0, p.pop(2)),
+            "a second replacement": lambda p: p.append(dict(p[2])),
+            # Passes the shape check; only planning again from the live object refuses it.
+            "Helm dropped from the managers": lambda p: p[2].update(value=p[2]["value"][1:]),
         }
         for name, change in cases.items():
             with self.subTest(case=name):
                 result, calls = self.run_script(mutate(change))
                 self.assertEqual(1, result.returncode)
                 self.assertEqual([], calls)
-                self.assertIn("Unexpected patch plan", result.stderr)
+                self.assertTrue("Unexpected patch plan" in result.stderr or "nothing was changed" in result.stderr)
         result, calls = self.run_script([{"namespace": "default", "kind": "Secret", "name": "x", "patch": []}])
+        self.assertEqual((1, []), (result.returncode, calls))
+        # A file with a second document is refused although the second one would pass alone.
+        result, calls = self.run_script(None, raw='[{"namespace":"default","kind":"ConfigMap","name":"trace-script",'
+                                                  '"patch":[{"op":"replace","path":"/spec","value":{}}]}]\n[]\n')
+        self.assertEqual((1, []), (result.returncode, calls))
+        # An allowlisted kind, but not an allowlisted object.
+        stray = copy.deepcopy(self.planned())
+        stray[0]["name"] = "jaeger-demo-deployment-revisions"
+        result, calls = self.run_script(stray)
         self.assertEqual((1, []), (result.returncode, calls))
 
 

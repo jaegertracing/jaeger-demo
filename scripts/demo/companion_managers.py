@@ -12,21 +12,34 @@ another manager still owns it (#228). This plan drops that manager's entry from
 field is no longer in any rendered manifest, so nothing else would ever remove it. Every other
 manager, Helm's and the other kubectl entries (ownership patches, rollout restarts), is kept.
 
-The plan only reads named objects and prints guarded JSON Patch documents for review;
-apply-manager-patches.sh applies them. Each patch tests the object's UID and resourceVersion,
-so a stale plan fails without a write.
+A field only that manager owns outside a ConfigMap's data, the labels and the annotations, such
+as a Deployment setting the server filled in with its default, keeps its value and is listed as
+left unowned for review: dropping its ownership changes nothing on the object. A data key, label
+or annotation is removed only if the reviewed companion render does not set it, and only once
+Helm owns the object. The plan only reads named objects and prints guarded JSON Patch documents
+for review; apply-manager-patches.sh applies one only after `--verify` has planned it again from
+the same live objects and found the same patches. Each patch tests the object's UID and
+resourceVersion, so a stale plan fails without a write.
 """
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
 
 import yaml
 
 from companion_ownership import ALLOWLIST, API
+from companion_values import source_values
 
 
 MANAGER = "kubectl-client-side-apply"
+HELM = "helm"
+# Helm's ownership metadata: never removed, whatever a managedFields entry says.
+PROTECTED = {("f:metadata", "f:labels", "f:app.kubernetes.io/managed-by"),
+             ("f:metadata", "f:annotations", "f:meta.helm.sh/release-name"),
+             ("f:metadata", "f:annotations", "f:meta.helm.sh/release-namespace"),
+             ("f:metadata", "f:annotations", "f:helm.sh/resource-policy")}
 # A field that only the removed manager owns is removed with it, but only where removing it
 # cannot change a running workload: a ConfigMap data key, a label or an annotation of the object
 # itself. Any other such field stops the plan for review.
@@ -63,7 +76,27 @@ def pointer(path):
     return "/" + "/".join(parts)
 
 
-def manager_patch(namespace, kind, name, live):
+def rendered(namespace, kind, name, values=None):
+    """The reviewed companion manifest of one object, as companion_values.py renders it."""
+    objects = (values or source_values())["companions"][namespace]["objects"]
+    matches = [obj for obj in objects if obj["kind"] == kind and obj["metadata"]["name"] == name]
+    if len(matches) != 1:
+        raise ValueError(f"The companion render holds {len(matches)} {namespace}/{kind}/{name}")
+    return matches[0]
+
+
+def sets(manifest, path):
+    """Whether a manifest sets the data key, label or annotation at a fieldsV1 path."""
+    value = manifest
+    for key in path:
+        if not isinstance(value, dict) or key[2:] not in value:
+            return False
+        value = value[key[2:]]
+    return True
+
+
+def analyse(namespace, kind, name, live, values=None):
+    """(patch, unowned): the guarded patch for one object, and the fields left without a manager."""
     meta = live["metadata"]
     if (live["apiVersion"], live["kind"], meta["namespace"], meta["name"]) != (API[kind], kind, namespace, name):
         raise ValueError("Live resource identity does not match the requested resource")
@@ -75,17 +108,23 @@ def manager_patch(namespace, kind, name, live):
     removed = [entry for entry in entries if entry.get("manager") == MANAGER]
     kept = [entry for entry in entries if entry.get("manager") != MANAGER]
     if not removed:
-        return []
-    if not kept:
-        raise ValueError(f"{namespace}/{kind}/{name} has no manager left once {MANAGER} is removed")
+        return [], []
+    if not any(entry.get("manager") == HELM and entry.get("operation") == "Apply" for entry in kept):
+        raise ValueError(f"{namespace}/{kind}/{name} has no server-side apply by Helm yet; adopt and apply it first")
+    manifest = rendered(namespace, kind, name, values)
     owned_elsewhere = set().union(*(leaves(entry.get("fieldsV1")) for entry in kept))
     only = sorted(set().union(*(leaves(entry.get("fieldsV1")) for entry in removed)) - owned_elsewhere)
-    removals = []
+    removals, unowned = [], []
     for path in only:
         if path in REMOVABLE or path == ("f:metadata",):
             continue  # The map itself; it stays while any of its keys does.
         if path[:-1] not in REMOVABLE:
-            raise ValueError(f"{namespace}/{kind}/{name}: {'.'.join(path)} is owned only by {MANAGER}; review it")
+            # Its value stays; only its ownership goes. Listed for review.
+            unowned.append(".".join(key.split(":", 1)[1] if ":" in key else key for key in path))
+            continue
+        if path in PROTECTED or sets(manifest, path):
+            raise ValueError(f"{namespace}/{kind}/{name}: {'.'.join(path)} is set by the reviewed render, "
+                             f"yet only {MANAGER} owns it; review it before removing anything")
         value = live
         for key in path:
             value = value.get(key[2:]) if isinstance(value, dict) else None
@@ -99,19 +138,42 @@ def manager_patch(namespace, kind, name, live):
         # Replacing the list is how a client drops one manager's entry; the server keeps the rest.
         {"op": "replace", "path": "/metadata/managedFields", "value": kept},
         *removals,
-    ]
+    ], unowned
 
 
-def plan(kubeconfig, context, namespace=None, read=read_live):
+def manager_patch(namespace, kind, name, live, values=None):
+    return analyse(namespace, kind, name, live, values)[0]
+
+
+def plan(kubeconfig, context, namespace=None, read=read_live, values=None):
     allowlist = yaml.safe_load(ALLOWLIST.read_text())
+    values = values or source_values()
     result = []
     for ns in ([namespace] if namespace else allowlist):
         for kind, names in allowlist[ns].items():
             for name in names:
-                live = read(kubeconfig, context, ns, kind, name)
-                result.append({"namespace": ns, "kind": kind, "name": name,
-                               "patch": manager_patch(ns, kind, name, live)})
+                patch, unowned = analyse(ns, kind, name, read(kubeconfig, context, ns, kind, name), values)
+                result.append({"namespace": ns, "kind": kind, "name": name, "patch": patch, "unowned": unowned})
     return result
+
+
+def verify(kubeconfig, context, items, read=read_live, values=None):
+    """Refuse a plan unless each item is an allowlisted object, once, whose patch is planned again the same."""
+    allowlist = yaml.safe_load(ALLOWLIST.read_text())
+    values = values or source_values()
+    if not isinstance(items, list) or not items:
+        raise ValueError("The plan is not a non-empty list")
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"namespace", "kind", "name", "patch", "unowned"}:
+            raise ValueError("Unexpected plan entry")
+        key = (item.get("namespace"), item.get("kind"), item.get("name"))
+        if key[0] not in allowlist or key[2] not in allowlist[key[0]].get(key[1], []) or key in seen:
+            raise ValueError("The plan names an object outside the allowlist, or one twice: %s/%s/%s" % key)
+        seen.add(key)
+        if item["patch"] != manager_patch(*key, read(kubeconfig, context, *key), values):
+            raise ValueError("The plan for %s/%s/%s differs from a plan of the live object; plan again" % key)
+    return len(items)
 
 
 if __name__ == "__main__":
@@ -119,5 +181,10 @@ if __name__ == "__main__":
     parser.add_argument("--kubeconfig", required=True)
     parser.add_argument("--context", required=True)
     parser.add_argument("--namespace", choices=yaml.safe_load(ALLOWLIST.read_text()))
+    parser.add_argument("--verify", type=Path, metavar="PLAN",
+                        help="Plan again from the live objects and refuse PLAN unless it holds the same patches")
     args = parser.parse_args()
-    print(json.dumps(plan(args.kubeconfig, args.context, args.namespace), indent=2))
+    if args.verify:
+        print(f"Verified {verify(args.kubeconfig, args.context, json.loads(args.verify.read_text()))} plan entries.")
+    else:
+        print(json.dumps(plan(args.kubeconfig, args.context, args.namespace), indent=2))

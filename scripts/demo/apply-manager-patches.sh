@@ -21,8 +21,8 @@ kubeconfig=$2
 context=$3
 
 # Refuse anything but the guarded managedFields replacement and the removal of a data key,
-# label or annotation, on the four allowlisted kinds.
-if ! jq -e '
+# label or annotation, on the four allowlisted kinds. --slurp: the file holds exactly one plan.
+if ! jq -e --slurp 'length == 1 and (.[0] |
     type == "array" and all(.[];
       (.namespace | type == "string") and (.name | type == "string") and
       (.kind | IN("ConfigMap", "Service", "Deployment", "Ingress")) and
@@ -34,9 +34,19 @@ if ! jq -e '
         (.op == "remove" and (.path | test("^/data/[^/]+$|^/metadata/(labels|annotations)/[^/]+$")))) and
       ((.patch | length) == 0 or
        ((.patch[0:3] | map(.op + " " + .path)) ==
-        ["test /metadata/uid", "test /metadata/resourceVersion", "replace /metadata/managedFields"])))
+        ["test /metadata/uid", "test /metadata/resourceVersion", "replace /metadata/managedFields"] and
+        ([.patch[] | select(.op == "replace")] | length) == 1))))
   ' "$plan" >/dev/null; then
   echo "Unexpected patch plan: only guarded managedFields patches on allowlisted kinds are applied" >&2
+  exit 1
+fi
+
+# Before any write, the planner plans again from each live object and the plan must match it
+# exactly: only allowlisted objects, each once, with the replacement keeping every manager but
+# kubectl-client-side-apply and removing only what the reviewed render does not set.
+if ! python3 "$(dirname "$0")/companion_managers.py" --kubeconfig "$kubeconfig" --context "$context" \
+    --verify "$plan"; then
+  echo "The plan is not what the planner makes from the live objects; nothing was changed" >&2
   exit 1
 fi
 

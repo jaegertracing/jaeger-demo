@@ -1040,10 +1040,16 @@ fields and is removed; a later `kubectl apply` of the scripts engine treats the
 object as never applied by it and merges. No object is deleted or recreated, and
 no pod template changes, so nothing restarts.
 
+A field only that manager owns outside a ConfigMap's data, the labels and the
+annotations, typically a Deployment setting the server filled in with its default
+such as `spec.progressDeadlineSeconds`, keeps its value: only its ownership goes,
+and the plan lists it under `unowned` for review. A data key, label or annotation
+is removed only if the reviewed companion render does not set it, and only on an
+object Helm has already applied; otherwise the planner stops for review.
+
 Run it from the operator shell of [Helmfile adoption](#helmfile-adoption), with no
 deployment run queued or in progress. The planner reads all twelve objects by name
-with their managed fields, as the deployer, and stops for review on a field only
-that manager owns that is not a ConfigMap data key, a label or an annotation:
+with their managed fields, as the deployer:
 
 <!-- not-rehearsed: the helmfile-deploy rehearsal runs the same planner and script as the deployer -->
 ```bash
@@ -1053,7 +1059,8 @@ python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context 
   > "$RECORD/managers.json"
 jq -r '.[] | "\(.namespace)/\(.kind)/\(.name): " +
   (if (.patch | length) == 0 then "no change" else ([.patch[] | select(.op == "remove") | .path] |
-    if length == 0 then "manager only" else join(", ") end) end)' \
+    if length == 0 then "manager only" else "remove " + join(", ") end) end) +
+  (if (.unowned | length) > 0 then "; unowned " + (.unowned | join(", ")) else "" end)' \
   "$RECORD/managers.json"
 EOF
 ```
@@ -1073,10 +1080,13 @@ python3 scripts/demo/companion_managers.py --kubeconfig "$KUBECONFIG" --context 
 EOF
 ```
 
-Each patch tests the UID and resource version it was planned for, so a plan made
-before another write fails without a change; plan again and apply the new plan.
-The script refuses a plan that holds anything but the guarded `managedFields`
-replacement and the removal of a data key, label or annotation. Afterwards the
+Before its first write the script has the planner plan again from each live
+object and refuses the file unless it holds exactly those patches: one plan, only
+allowlisted objects and each once, a replacement that keeps every manager but
+`kubectl-client-side-apply`, and removals only of what the render does not set. A
+plan made before another write therefore fails without a change; plan again and
+apply the new plan. Each patch also tests the UID and resource version it was
+planned for. Afterwards the
 UIDs, generations and ReplicaSets must be as recorded, and the next digest-mode
 apply must report the four `demo-resources` releases unchanged.
 

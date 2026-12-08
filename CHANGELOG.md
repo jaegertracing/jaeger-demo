@@ -34,6 +34,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   refs [#228](https://github.com/jaegertracing/jaeger-demo/issues/228),
   [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 
+- The OpenTelemetry demo's trace generator runs on `python:3.15.2-slim` instead
+  of `3.15.1-slim`, pinned to the digest of the tag's current index, so the next
+  apply of `jaeger/demo-resources` replaces its Pod. Both generators now run
+  Python 3.15.2
+  ([#254](https://github.com/jaegertracing/jaeger-demo/pull/254)).
+
 ## 2026-12-07
 
 ### Added

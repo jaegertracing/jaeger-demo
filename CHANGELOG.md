@@ -26,6 +26,14 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the evidence for the one-time removal of the
+  `kubectl-client-side-apply` field manager from the adopted companions, and
+  adds the index cleaner's first run over TLS and the first scheduled run to the
+  evidence for TLS on the OpenSearch REST port
+  ([#257](https://github.com/jaegertracing/jaeger-demo/pull/257),
+  refs [#228](https://github.com/jaegertracing/jaeger-demo/issues/228),
+  [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 - The kube-prometheus-stack chart pin moves from 94.2.2 to 94.4.0
   ([#255](https://github.com/jaegertracing/jaeger-demo/pull/255)). With the
   demo's values the render differs only in the chart version labels: the

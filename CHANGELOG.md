@@ -34,6 +34,13 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   refs [#228](https://github.com/jaegertracing/jaeger-demo/issues/228),
   [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 
+- The kube-prometheus-stack chart pin moves from 94.2.2 to 94.4.0
+  ([#255](https://github.com/jaegertracing/jaeger-demo/pull/255)). With the
+  demo's values the render differs only in the chart version labels: the
+  Prometheus operator, Grafana, kube-state-metrics and node-exporter images stay
+  the same, so the next apply of `default/prometheus` re-runs the admission hook
+  Jobs and restarts no Pod.
+
 ## 2026-12-07
 
 ### Added

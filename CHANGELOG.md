@@ -22,6 +22,18 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-08
+
+### Changed
+
+- `docs/MIGRATION.md` records the evidence for the one-time removal of the
+  `kubectl-client-side-apply` field manager from the adopted companions, and
+  adds the index cleaner's first run over TLS and the first scheduled run to the
+  evidence for TLS on the OpenSearch REST port
+  ([#257](https://github.com/jaegertracing/jaeger-demo/pull/257),
+  refs [#228](https://github.com/jaegertracing/jaeger-demo/issues/228),
+  [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 ## 2026-12-07
 
 ### Added

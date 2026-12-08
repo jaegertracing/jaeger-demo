@@ -473,7 +473,7 @@ elif command == "curl":
         self.assertTrue(target["send_resolved"])
         # The same channel as the workflows' posts with SLACK_WEBHOOK_URL.
         self.assertEqual("#jaeger-operations", target["channel"])
-        self.assertIn("SLACK_CHANNEL: '#jaeger-operations'",
+        self.assertIn('{channel: "#jaeger-operations", ',
                       (deploy.ROOT / ".github/workflows/demo-smoke.yml").read_text())
         self.assertNotIn("api_url", target)
         # The webhook comes from a Secret the chart does not render, mounted optionally so

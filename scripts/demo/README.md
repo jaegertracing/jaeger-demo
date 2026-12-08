@@ -221,7 +221,8 @@ Known limits:
   because the next failing run sees a failing predecessor.
 - A run that is cancelled or fails before its job starts cannot post from its
   own job. `.github/workflows/demo-run-observer.yml` reports it, for manual and
-  scheduled runs alike. A scheduled run that is cancelled after its job started
+  scheduled runs alike, and also reports a run whose job could not prepare an
+  action image or job container. A scheduled run that is cancelled after its job started
   stays silent, as described above.
 - GitHub disables scheduled workflows in public repositories after 60 days
   without repository activity; re-enable the workflow if that happens.

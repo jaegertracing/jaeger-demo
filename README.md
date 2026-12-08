@@ -188,7 +188,7 @@ flowchart TB
     writers["ci-opensearch-reset.yml<br/>ci-opensearch-volume-expand.yml<br/>environment demo-apply"]
     group{{"Concurrency group<br/>jaeger-otel-demo-opensearch-recovery"}}
     slack["Slack #jaeger-operations"]
-    observer["demo-run-observer.yml<br/>runs that ended before any job started"]
+    observer["demo-run-observer.yml<br/>runs that could not report themselves"]
 
     job -. "one writer at a time" .- group
     writers -. "one writer at a time" .- group

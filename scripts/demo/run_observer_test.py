@@ -1,7 +1,7 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Keep the run observer limited to runs that ended before a job started."""
+"""Keep the run observer limited to runs that could not report themselves."""
 
 import json
 import os
@@ -31,17 +31,29 @@ def workflow_name(text):
     return re.search(r'(?m)^name: (.+)$', text)[1]
 
 
-def pinned(text, action):
-    return set(re.findall(re.escape(action) + r'@([0-9a-f]{40})', text))
-
-
 def job(steps=None, conclusion='cancelled', **extra):
-    """A job as the jobs API returns it. started_at is set even when nothing ran."""
+    """A job as the jobs API returns it. started_at is set even when nothing ran.
+
+    ``steps`` is a count of successful steps or a list of (name, conclusion) pairs.
+    """
     data = {'name': 'job', 'status': 'completed', 'conclusion': conclusion,
             'started_at': '2026-11-21T13:00:00Z', **extra}
+    if isinstance(steps, int):
+        steps = [(f'step {n}', 'success') for n in range(steps)]
     if steps is not None:
-        data['steps'] = [{'name': f'step {n}', 'conclusion': 'success'} for n in range(steps)]
+        data['steps'] = [{'name': name, 'status': 'completed', 'conclusion': result, 'number': number}
+                         for number, (name, result) in enumerate(steps, 1)]
     return data
+
+
+PULL = 'Pull ghcr.io/rtcamp/action-slack-notify@sha256:' + '1' * 64
+# The steps of smoke run 46938756536 on December 2, 2026, whose Slack image pull
+# failed. The notification step is marked successful although its container never ran.
+IMAGE_PULL_FAILED = [('Set up job', 'success'), (PULL, 'failure'),
+                     ('Run actions/checkout@' + '2' * 40, 'skipped'), ('Check the OCI demo', 'skipped'),
+                     ('Check the OpenTelemetry demo', 'failure'), ('Decide whether to notify', 'success'),
+                     ('Send Slack notification on failure', 'success'),
+                     ('Send Slack notification on recovery', 'skipped'), ('Complete job', 'success')]
 
 
 class RunObserverTests(unittest.TestCase):
@@ -63,7 +75,7 @@ class RunObserverTests(unittest.TestCase):
             env = {'PATH': f'{stub.parent}:{os.environ["PATH"]}', 'GH_CALLS': str(temp / 'calls'),
                    'GITHUB_OUTPUT': str(output), 'RUNNER_TEMP': str(temp),
                    'GITHUB_REPOSITORY': 'jaegertracing/jaeger-demo', 'RUN_ID': '123', 'RUN_ATTEMPT': '2',
-                   'GUARD_JOB': LOOKUP['env']['GUARD_JOB']}
+                   'GUARD_JOB': LOOKUP['env']['GUARD_JOB'], 'IMAGE_STEPS': LOOKUP['env']['IMAGE_STEPS']}
             result = subprocess.run(['bash', '-eo', 'pipefail', '-c', LOOKUP['run']], env=env,
                                     capture_output=True, text=True, check=False)
             calls = (temp / 'calls').read_text().splitlines()
@@ -95,15 +107,14 @@ class RunObserverTests(unittest.TestCase):
                     self.assertEqual(expected and repository == 'jaegertracing/jaeger-demo',
                                      eval(expression, {'__builtins__': {}}, names))
 
-    def test_checks_out_no_code_and_uses_only_the_pinned_slack_action(self):
+    def test_checks_out_no_code_and_uses_no_action(self):
         self.assertNotIn('checkout', SOURCE)
         self.assertEqual(2, len(JOB['steps']))
-        self.assertNotIn('uses', LOOKUP)
+        # An action image the observer had to pull could fail the way the one it reports did.
+        self.assertEqual([], re.findall(r'(?m)^\s*(?:- )?uses:', SOURCE))
+        self.assertNotIn('container', JOB)
+        self.assertNotIn('services', JOB)
         self.assertNotRegex(LOOKUP['run'], r'\bgit\b|\bcurl\b|\bpython')
-        slack = pinned(SOURCE, 'rtCamp/action-slack-notify')
-        self.assertTrue(slack)
-        self.assertEqual(slack, pinned(DEPLOY, 'rtCamp/action-slack-notify'))
-        self.assertEqual(1, len(re.findall(r'(?m)^\s*uses:', SOURCE)))
 
     def test_token_can_only_read_actions_and_the_webhook_is_the_only_secret(self):
         self.assertEqual({}, OBSERVER['permissions'])
@@ -177,6 +188,63 @@ class RunObserverTests(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual('notify=false\n', output)
 
+    def test_a_job_whose_image_preparation_failed_is_reported(self):
+        cases = {
+            'the December 2 smoke run': {'jobs': [job(IMAGE_PULL_FAILED, conclusion='failure')]},
+            'pull timed out': {'jobs': [job([('Set up job', 'success'), (PULL, 'cancelled'),
+                                             ('Complete job', 'success')])]},
+            'action image build failed': {'jobs': [job([
+                ('Set up job', 'success'),
+                # The runner names the step after the action; "Build container for action use" is
+                # only a log group inside it.
+                ('Build owner/docker-action@v1', 'failure'),
+                ('Run o/a@v1', 'success')], conclusion='failure')]},
+            'job containers failed to start': {'jobs': [job([('Set up job', 'success'),
+                                                             ('Initialize containers', 'failure'),
+                                                             ('Complete job', 'success')], conclusion='failure')]},
+            'writer pull failed after its guard ran': {'jobs': [
+                job(steps=3, conclusion='success', name='Require protected main branch'),
+                job(IMAGE_PULL_FAILED, conclusion='failure', name='writer')]},
+        }
+        for name, response in cases.items():
+            with self.subTest(case=name):
+                result, output, _ = self.run_lookup(json.dumps(response))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('notify=true\n', output)
+                self.assertIn('that reached a runner with their images: 0', result.stdout)
+
+    def test_a_job_whose_image_was_ready_is_not_reported_twice(self):
+        ready = [(name, 'success' if name == PULL else result) for name, result in IMAGE_PULL_FAILED]
+        cases = {
+            'pull succeeded and a check failed': {'jobs': [job(ready, conclusion='failure')]},
+            'pull and container setup succeeded': {'jobs': [job([('Set up job', 'success'),
+                                                                 ('Initialize containers', 'success'), (PULL, 'success'),
+                                                                 ('Check', 'failure')], conclusion='failure')]},
+            # A step's own name is not image preparation, even when it mentions a pull.
+            'a failed step named after a pull': {'jobs': [job([('Set up job', 'success'),
+                                                               ('Check the Pull request', 'failure'),
+                                                               ('Build the chart', 'failure')], conclusion='failure')]},
+            'another job started with its images': {'jobs': [job(IMAGE_PULL_FAILED, conclusion='failure'),
+                                                             job(steps=4, conclusion='failure', name='other')]},
+        }
+        for name, response in cases.items():
+            with self.subTest(case=name):
+                result, output, _ = self.run_lookup(json.dumps(response))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('notify=false\n', output)
+
+    def test_image_preparation_steps_are_named_as_github_names_them(self):
+        pattern = re.compile(LOOKUP['env']['IMAGE_STEPS'])
+        for name in (PULL, 'Pull ubuntu:24.04', 'Initialize containers', 'Build owner/docker-action@v1',
+                     'Build owner/docker-action'):
+            with self.subTest(name=name):
+                self.assertTrue(pattern.search(name))
+        for name in ('Set up job', 'Complete job', 'Check the Pull request', 'Build the chart',
+                     'Pull request labeler', 'Build docs/site for review', 'Run Pull request labeler',
+                     'Initialize containers again', 'Post Run actions/checkout@v6'):
+            with self.subTest(name=name):
+                self.assertFalse(pattern.search(name))
+
     def test_an_unreadable_job_list_is_reported_with_a_warning(self):
         cases = {
             'request failed': ('', 1),
@@ -188,6 +256,8 @@ class RunObserverTests(unittest.TestCase):
             'steps is a string': (json.dumps({'jobs': [{'steps': 'not an array'}]}), 0),
             'steps is a number': (json.dumps({'jobs': [job(steps=3), {'steps': 7}]}), 0),
             'a job is not an object': (json.dumps({'jobs': [job(steps=3), 'job']}), 0),
+            'a step is not an object': (json.dumps({'jobs': [{'name': 'job', 'steps': ['Pull x']}]}), 0),
+            'a step has no name': (json.dumps({'jobs': [{'name': 'job', 'steps': [{'conclusion': 'success'}]}]}), 0),
             'jobs is null': (json.dumps({'jobs': None}), 0),
         }
         for name, (response, status) in cases.items():
@@ -217,8 +287,8 @@ class RunObserverTests(unittest.TestCase):
         self.assertNotIn('if', LOOKUP)
         env = SLACK['env']
         self.assertEqual('${{ secrets.SLACK_WEBHOOK_URL }}', env['SLACK_WEBHOOK'])
-        self.assertEqual("#jaeger-operations", env['SLACK_CHANNEL'])
-        self.assertEqual('true', env['MSG_MINIMAL'])
+        # The message describes the observed run, not the observer's own.
+        self.assertNotRegex(env['SLACK_MESSAGE'], r'github\.(run_id|workflow|event_name|actor|sha)\b')
         for field in ('name', 'id', 'conclusion', 'event', 'actor.login', 'html_url'):
             self.assertIn('${{ github.event.workflow_run.' + field + ' }}', env['SLACK_MESSAGE'])
 

@@ -22,6 +22,18 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-08
+
+### Changed
+
+- `docs/MIGRATION.md` records the evidence for the one-time removal of the
+  `kubectl-client-side-apply` field manager from the adopted companions, and
+  adds the index cleaner's first run over TLS and the first scheduled run to the
+  evidence for TLS on the OpenSearch REST port
+  ([#257](https://github.com/jaegertracing/jaeger-demo/pull/257),
+  refs [#228](https://github.com/jaegertracing/jaeger-demo/issues/228),
+  [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 ## 2026-12-07
 
 ### Added
@@ -74,6 +86,19 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   reconciler's rollout in its evidence and in the phase 8 status
   ([#252](https://github.com/jaegertracing/jaeger-demo/pull/252),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
+
+### Fixed
+
+- A failed Slack post can no longer go unreported because an action image did
+  not pull. Every notification of the deploy, smoke, trace reset, volume
+  expansion and run observer workflows now posts with `curl` from the runner,
+  with three retries, instead of running the `rtCamp/action-slack-notify`
+  container; the failure messages name the commit instead of the action's extra
+  fields. The run observer also reports a run whose job could not prepare an
+  action image or job container, as smoke run 46938756536 could not on
+  December 2
+  ([#253](https://github.com/jaegertracing/jaeger-demo/pull/253),
+  fixes [#245](https://github.com/jaegertracing/jaeger-demo/issues/245)).
 
 ### Removed
 

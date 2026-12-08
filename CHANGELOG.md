@@ -40,6 +40,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   Prometheus operator, Grafana, kube-state-metrics and node-exporter images stay
   the same, so the next apply of `default/prometheus` re-runs the admission hook
   Jobs and restarts no Pod.
+- The OpenTelemetry demo's trace generator runs on `python:3.15.2-slim` instead
+  of `3.15.1-slim`, pinned to the digest of the tag's current index, so the next
+  apply of `jaeger/demo-resources` replaces its Pod. Both generators now run
+  Python 3.15.2
+  ([#254](https://github.com/jaegertracing/jaeger-demo/pull/254)).
 
 ## 2026-12-07
 

@@ -54,6 +54,7 @@ def required_objects(stack):
             ("jaeger", "serviceaccount", "jaeger-es-index-cleaner"),
             ("jaeger", "cronjob", "jaeger-es-index-cleaner"),
             ("opensearch", "ingress", "opensearch-demo-ingress"),
+            ("opensearch", "ingress", "opensearch-demo-refused-routes"),
             ("otel-demo", "ingress", "otel-demo-ingress"),
         ])
     return objects

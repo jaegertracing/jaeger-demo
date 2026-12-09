@@ -603,7 +603,9 @@ def exercise(cfg, context):
             # From the first companion install on, a manual run with the default engine is refused.
             scripts_engine_refused(companions_held)
     adopted = json.loads((record_dir / "adopted.json").read_text())
-    assert len(adopted) == sum(len(sources[ns]["objects"]) for ns in ORDER) == 12, adopted
+    # The scripts created every companion here, opensearch-demo-refused-routes (#220) included, so
+    # all 13 are adopted. In production Helm created that Ingress after adoption.
+    assert len(adopted) == sum(len(sources[ns]["objects"]) for ns in ORDER) == 13, adopted
 
     # 5. The adoption apply and the no-op, both in live mode.
     for run_id in ("adoption", "no-op"):

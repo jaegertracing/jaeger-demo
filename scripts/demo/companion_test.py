@@ -4,6 +4,8 @@
 import json
 import os
 from pathlib import Path
+import re
+from urllib.parse import unquote_to_bytes, urlsplit
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +16,33 @@ from unittest.mock import patch
 import yaml
 
 import companion_ownership as ownership
+import stack_health
 from companion_values import CHECKSUM, GENERATORS, MANIFESTS, ROOT, script_checksum, source_values
+
+
+def nginx_normalized(path):
+    """The path as nginx matches it: percent-decoded once, repeated slashes merged, dot segments resolved."""
+    path = unquote_to_bytes(path.split("?", 1)[0]).decode("latin-1")
+    path = re.sub("/+", "/", path)
+    segments = []
+    for segment in path.split("/"):
+        if segment == ".":
+            continue
+        if segment == "..":
+            if len(segments) > 1:
+                segments.pop()
+            continue
+        segments.append(segment)
+    normalized = "/".join(segments)
+    if path.endswith(("/.", "/..")) and not normalized.endswith("/"):
+        normalized += "/"
+    return normalized
+
+
+def ingress_refuses(rule, path):
+    """Whether a path of the refusal Ingress matches the request, as ingress-nginx would."""
+    normalized = nginx_normalized(path)
+    return any(re.match(p["path"], normalized, re.IGNORECASE) for p in rule["http"]["paths"])
 
 
 class CompanionTest(unittest.TestCase):
@@ -28,7 +56,8 @@ class CompanionTest(unittest.TestCase):
 
     def test_all_named_resources_render_legacy_inputs_with_keep(self):
         inputs = source_values()
-        expected_counts = {"default": 6, "jaeger": 4, "opensearch": 1, "otel-demo": 1}
+        # opensearch holds the adopted Ingress and the one that refuses the usage-counter route (#220).
+        expected_counts = {"default": 6, "jaeger": 4, "opensearch": 2, "otel-demo": 1}
         self.assertEqual(expected_counts.keys(), inputs["companions"].keys())
         for ns, values in inputs["companions"].items():
             with self.subTest(namespace=ns):
@@ -155,7 +184,9 @@ class CompanionTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, json.dumps(value))
         with patch.object(ownership.subprocess, "run", side_effect=read):
             plans = ownership.plan("fixture", "fixture")
-        self.assertEqual(len(set(seen)), 12)
+        # The twelve adopted objects and opensearch-demo-refused-routes (#220), which Helm creates
+        # with this metadata already, so its plan is empty once it exists.
+        self.assertEqual(len(set(seen)), 13)
         for item in plans:
             commands = item["patch"]
             self.assertEqual(commands[:2], [
@@ -247,6 +278,105 @@ class CompanionTest(unittest.TestCase):
             with self.subTest(record=foreign), self.assertRaisesRegex(ValueError, "Unexpected recorded"):
                 release(recorded[:2] + foreign)
 
+    def test_the_rendered_refusal_ingress_denies_every_client_every_route_form_and_backslash_paths(self):
+        # #220: losing the deny list, the regex switch or a path would reopen the usage-counter
+        # route, and the probes in stack_health.py would only notice after a deployment.
+        result = self.render("opensearch", source_values()["companions"]["opensearch"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = {obj["metadata"]["name"]: obj for obj in yaml.safe_load_all(result.stdout)}
+        refusal, served = rendered["opensearch-demo-refused-routes"], rendered["opensearch-demo-ingress"]
+        self.assertEqual({"nginx.ingress.kubernetes.io/use-regex": "true",
+                          "nginx.ingress.kubernetes.io/denylist-source-range": "0.0.0.0/0,::/0",
+                          "helm.sh/resource-policy": "keep"}, refusal["metadata"]["annotations"])
+        self.assertEqual("nginx", refusal["spec"]["ingressClassName"])
+        rule, = refusal["spec"]["rules"]
+        self.assertEqual(served["spec"]["rules"][0]["host"], rule["host"])
+        self.assertEqual([("/(?s:.*/)?api/ui_metric", "ImplementationSpecific"),
+                          ("/(?s:.*)\\x5c", "ImplementationSpecific")],
+                         [(path["path"], path["pathType"]) for path in rule["http"]["paths"]])
+        self.assertEqual(served["spec"]["tls"], refusal["spec"]["tls"])
+        # The certificate is requested by the served Ingress only; this one has no issuer annotation.
+        self.assertFalse([key for key in refusal["metadata"]["annotations"] if key.startswith("cert-manager.io/")])
+        # The ingress matches the regular expressions case-insensitively, anchored at the start.
+        for path in ("/api/ui_metric/report", "/w/observability/api/ui_metric/report", "/w/x/api/ui_metric",
+                     "/API/UI_METRIC/report",
+                     # Copilot on #256: an encoded slash in the workspace ID is decoded before the ingress
+                     # matches, so the workspace prefix has several segments; Dashboards still strips
+                     # /w/<id%2Fx>/ as one segment and routes the request to the usage-counter route.
+                     "/w/observability%2Fx/api/ui_metric/report", "/w/observability%2fx/api/ui_metric/report",
+                     "/w/observability%2Fx%2Fy/api/ui_metric/report", "/%77/observability%2Fx/api/ui_metric/report",
+                     # Double-encoded slash: decoded once, so the workspace ID keeps a literal %2F.
+                     "/w/observability%252Fx/api/ui_metric/report",
+                     # Empty workspace segment, literal or encoded, which slash merging collapses.
+                     "/w//api/ui_metric/report", "/w/%2F/api/ui_metric/report", "//api/ui_metric/report",
+                     # Dot segments, trailing slash and encoded letters.
+                     "/w/x/./api/ui_metric/report", "/w/observability/api/ui_metric/report/",
+                     "/w/x/%61pi/ui_metric/report", "/w/x/api%2Fui_metric/report",
+                     # Copilot again on #256: "..%2F" decodes to "../", and nginx resolves it, which removes
+                     # the /w segment, so the normalized path no longer starts with /w/. Dashboards keeps
+                     # "..%2Fx" as the workspace ID and still routes to the usage-counter route.
+                     "/w/..%2Fx/api/ui_metric/report", "/w/%2e%2e%2Fx/api/ui_metric/report",
+                     "/w/.%2e%2fx/api/ui_metric/report", "/w/x/..%2F..%2Fy/api/ui_metric/report",
+                     # Copilot a third time on #256: nginx decodes %0A to a line feed, which "." skips
+                     # unless the regular expression is in single-line mode, the scoped (?s:...).
+                     "/w/observability%0Ax/api/ui_metric/report", "/w/observability%0ax/api/ui_metric/report",
+                     "/w/observability%0Dx/api/ui_metric/report", "/w/observability%09x/api/ui_metric/report",
+                     # Copilot a fourth time on #256: Dashboards' workspace hook parses the URL as a WHATWG
+                     # URL, which turns a backslash into a slash and then resolves dot segments; nginx keeps
+                     # it as an ordinary character. Every path with a backslash, raw or encoded, is refused,
+                     # the dot-segment forms included, which no route-shaped expression could follow.
+                     "/w/x\\api\\ui_metric/report", "/api\\ui_metric/report", "/api/ui_metric\\report",
+                     "/w/observability/api/x\\..\\ui_metric/report", "/api/x\\..\\ui_metric/report",
+                     "/w/observability\\..\\api/ui_metric/report", "/w/x/api%5Cui_metric/report",
+                     "/w/x/api%5cui_metric/report", "/app/home\\x"):
+            with self.subTest(path=path):
+                self.assertTrue(ingress_refuses(rule, path))
+        # Known gap (#259): a dot segment that removes a segment holding a backslash. nginx removes
+        # the whole segment before it matches; Dashboards splits it at the backslash first and keeps
+        # the route. The fix for #259 flips these to refused.
+        for path in ("/w/observability/api\\ui_metric/../ui_metric/report",
+                     "/w/observability/api\\ui_metric\\report\\x/.."):
+            with self.subTest(gap=path):
+                self.assertFalse(ingress_refuses(rule, path))
+        # The smoke check's probes cover both paths: the first two the route, the third only the
+        # refusal of every backslash path, so losing that path fails the live check too.
+        route, backslash = ({"http": {"paths": [path]}} for path in rule["http"]["paths"])
+        probes = [urlsplit(probe).path for probe in stack_health.USAGE_PROBES]
+        self.assertEqual([True, True, False], [ingress_refuses(route, probe) for probe in probes])
+        self.assertTrue(ingress_refuses(backslash, probes[2]))
+        for path in ("/", "/app/home", "/w/observability/app/explore", "/api/status",
+                     "/w/observability/api/saved_objects/x", "/api/saved_objects/index-pattern/x"):
+            with self.subTest(path=path):
+                self.assertFalse(ingress_refuses(rule, path))
+
+    def test_de_adoption_reads_only_the_recorded_objects_when_helm_created_one(self):
+        # Production's adoption record names the twelve adopted objects; Helm created the
+        # refusal Ingress later (#220), and de-adoption leaves it to the runbook's own step.
+        seen = []
+        def read(cmd, **kwargs):
+            ns, kind, name = cmd[cmd.index("--namespace")+1], cmd[-3], cmd[-2]
+            seen.append((ns, kind, name))
+            meta = {"namespace": ns, "name": name, "uid": "known-uid", "resourceVersion": "9"}
+            obj = {"apiVersion": ownership.API[kind], "kind": kind, "metadata": meta}
+            self.apply_patch(obj, ownership.ownership_patch(ns, kind, name, deepcopy(obj)))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(obj))
+        allowlist = yaml.safe_load(ownership.ALLOWLIST.read_text())
+        recorded = [{"namespace": ns, "kind": kind, "name": name,
+                     "patch": ownership.ownership_patch(ns, kind, name, {
+                         "apiVersion": ownership.API[kind], "kind": kind,
+                         "metadata": {"namespace": ns, "name": name, "uid": "known-uid", "resourceVersion": "9"}})}
+                    for ns, kinds in allowlist.items() for kind, names in kinds.items() for name in names
+                    if name != "opensearch-demo-refused-routes"]
+        self.assertEqual(12, len(recorded))
+        with tempfile.TemporaryDirectory() as temp, patch.object(ownership.subprocess, "run", side_effect=read):
+            record = Path(temp) / "adopted.json"
+            record.write_text(json.dumps(recorded))
+            release = ownership.release_plan("fixture", "fixture", record)
+        self.assertEqual(12, len(release))
+        self.assertNotIn(("opensearch", "Ingress", "opensearch-demo-refused-routes"), seen)
+        runbook = (ROOT / "docs/cutover.md").read_text()
+        self.assertIn("meta.helm.sh/release-name- meta.helm.sh/release-namespace-", runbook)
+
     def test_de_adoption_plan_uses_named_reads_within_the_allowlist(self):
         def live(ns, kind, name, owned):
             meta = {"namespace": ns, "name": name, "uid": "known-uid", "resourceVersion": "9"}
@@ -268,12 +398,13 @@ class CompanionTest(unittest.TestCase):
             owned = True
             seen.clear()
             release = ownership.release_plan("fixture", "fixture", record)
-            self.assertEqual((12, 12), (len(release), len(set(seen))))
+            self.assertEqual((13, 13), (len(release), len(set(seen))))
             self.assertTrue(all(item["patch"] for item in release))
             seen.clear()
             scoped = ownership.release_plan("fixture", "fixture", record, "opensearch")
-            self.assertEqual([("opensearch", "Ingress", "opensearch-demo-ingress")], seen)
-            self.assertEqual(1, len(scoped))
+            self.assertEqual([("opensearch", "Ingress", "opensearch-demo-ingress"),
+                              ("opensearch", "Ingress", "opensearch-demo-refused-routes")], seen)
+            self.assertEqual(2, len(scoped))
             seen.clear()
             for changed in (plans + plans[:1], plans + [dict(plans[0], name="kubernetes")],
                             [dict(plans[0], namespace="kube-system")], [dict(plans[0], kind="Secret")]):

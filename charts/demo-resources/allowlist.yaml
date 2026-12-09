@@ -12,6 +12,6 @@ jaeger:
   Ingress: [jaeger-demo-ingress]
   Service: [jaeger-query-clusterip]
 opensearch:
-  Ingress: [opensearch-demo-ingress]
+  Ingress: [opensearch-demo-ingress, opensearch-demo-refused-routes]
 otel-demo:
   Ingress: [otel-demo-ingress]

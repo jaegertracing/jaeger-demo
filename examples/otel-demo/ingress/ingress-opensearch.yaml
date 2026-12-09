@@ -25,3 +25,71 @@ spec:
     - hosts:
         - opensearch.demo.jaegertracing.io
       secretName: opensearch-demo-tls
+---
+# Refuses the Dashboards usage-counter route, POST /api/ui_metric/report, with
+# and without a workspace prefix (#220). Dashboards stores what a visitor posts
+# there under its own service identity, which the visitor's read-only OpenSearch
+# role does not cover, so the ingress refuses it instead.
+#
+# - denylist-source-range answers 403 to every address, including a client
+#   that sends its own X-Forwarded-For.
+# - use-regex is needed for the workspace form, because Dashboards accepts any
+#   workspace ID in /w/<id>/. ingress-nginx then matches every path of this
+#   host as a case-insensitive regular expression, the "/" path of the Ingress
+#   above included, which still matches every request. The controller matches
+#   the normalized path (decoded, dot segments resolved, slashes merged). An
+#   encoded slash (%2F) in the workspace ID becomes a real slash before
+#   matching, and in /w/..%2Fx/... the decoded ".." removes the /w segment, so
+#   a rule tied to the /w/ prefix misses it. Dashboards does not decode %2F,
+#   still strips /w/<id>/ as one workspace segment and routes the request to
+#   the usage-counter route. The refusal therefore matches the route behind any
+#   prefix of whole segments, or none: /(.*/)?api/ui_metric. nginx also decodes
+#   %0A to a line feed, which "." does not match, so the scoped (?s:...) makes
+#   "." match it too. The path keeps its leading slash, which the Kubernetes
+#   API requires even for ImplementationSpecific (#256).
+# - The second path refuses every path that holds a backslash, raw or encoded
+#   as %5C. nginx on Linux treats a backslash as an ordinary character, but
+#   Dashboards' workspace hook parses the URL as a WHATWG URL, which turns each
+#   backslash into a slash and then resolves dot segments, so both
+#   /w/x\api\ui_metric/report and /w/x/api/y\..\ui_metric/report reach the
+#   route. No regular expression over nginx's path can follow the second step,
+#   and Dashboards puts no backslash in its own paths. It is written \x5c
+#   because nginx's configuration parser would consume a doubled backslash (#256).
+# - Known gap (#259): when a dot segment removes a segment that holds a
+#   backslash, as in /w/observability/api\ui_metric/../ui_metric/report, nginx
+#   removes the whole segment before it matches, while Dashboards removes only
+#   the part after the backslash, so the request still reaches the route.
+# - No cert-manager annotation: the Ingress above requests the certificate
+#   this one shares.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opensearch-demo-refused-routes
+  namespace: opensearch
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/denylist-source-range: 0.0.0.0/0,::/0
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: opensearch.demo.jaegertracing.io
+      http:
+        paths:
+          - path: /(?s:.*/)?api/ui_metric
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: opensearch-dashboards
+                port:
+                  number: 5601
+          - path: /(?s:.*)\x5c
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: opensearch-dashboards
+                port:
+                  number: 5601
+  tls:
+    - hosts:
+        - opensearch.demo.jaegertracing.io
+      secretName: opensearch-demo-tls

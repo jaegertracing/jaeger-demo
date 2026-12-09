@@ -22,6 +22,29 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-09
+
+### Security
+
+- A new Ingress, `opensearch/opensearch-demo-refused-routes`, refuses the
+  OpenSearch Dashboards usage-counter route, `/api/ui_metric/report`, with 403 at
+  the public boundary, behind any path prefix, the `/w/<id>/` workspace prefix
+  included. Dashboards stored what a visitor posted there under its own
+  identity, so the visitor's read-only role did not cover it. The Ingress also
+  refuses every path that holds a backslash, raw or encoded, because Dashboards'
+  workspace handling turns a backslash into a slash that nginx does not see. A
+  request whose dot segment removes a segment holding a backslash still reaches
+  the route ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). It
+  uses the ingress-nginx `use-regex` and `denylist-source-range` annotations,
+  and the next deploy creates it in the `opensearch/demo-resources` release.
+  `stack_health.py --stack otel` now requires that refusal with and without a
+  workspace prefix and through a backslash path, so the smoke check fails until
+  the Ingress is deployed. Each OTel attempt of the smoke check is killed after
+  270 seconds, and its job limit is 28 minutes, which now also counts the
+  90-second bound on the Slack post
+  ([#256](https://github.com/jaegertracing/jaeger-demo/pull/256),
+  refs [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+
 ## 2026-12-08
 
 ### Changed

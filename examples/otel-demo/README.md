@@ -71,10 +71,9 @@ see [OpenSearch credentials](#opensearch-credentials).
     the Jaeger trace indices and the Dashboards saved objects and can write
     nothing. Dashboards saves objects, workspaces and settings with the
     visitor's identity, so OpenSearch refuses those writes. The Dev Tools
-    console and Index Management stay disabled. One route is not covered:
-    `POST /api/ui_metric/report` stores usage counters with the Dashboards
-    server's own identity, so a visitor can add counter documents to the
-    Dashboards index
+    console and Index Management stay disabled. `POST /api/ui_metric/report`
+    stores usage counters with the Dashboards server's own identity, so the
+    ingress refuses it instead
     ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
     The Dashboards container is Ready only when its status API
     (`/api/status` on port 5601) answers 200. While Dashboards starts, a
@@ -339,11 +338,15 @@ certificate is signed by the CA that `bootstrap` creates, in
 `curl --cacert root-ca.pem https://localhost:9200/`; the certificate names
 `localhost`.
 
-**Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage counters
-with the server's own identity, and no Dashboards setting removes the route. A
-visitor can therefore add small counter documents, under names the visitor
-chooses, to the Dashboards index. A visitor cannot change or delete anything
-with it, and the trace indices are unaffected
+**The usage-counter route.** `POST /api/ui_metric/report` on Dashboards stores
+usage counters with the server's own identity, and no Dashboards setting removes
+the route. The second Ingress in
+[ingress/ingress-opensearch.yaml](ingress/ingress-opensearch.yaml),
+`opensearch-demo-refused-routes`, refuses it with 403 before it reaches
+Dashboards, with and without a `/w/<id>/` workspace prefix, and also every
+path that holds a backslash, which Dashboards' workspace handling turns into a
+slash. A request whose dot segment removes a segment holding a backslash still
+reaches it ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259))
 ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 
 ### OpenSearch disk alerts

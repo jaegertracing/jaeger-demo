@@ -22,7 +22,7 @@ STEPS = {step['name']: step for step in JOB['steps'] if 'name' in step}
 # One stack_health.py run makes this many sequential requests, each with the
 # 15 s socket timeout set in stack_health.fetch. stack_health_test.py pins the
 # counts (REQUESTS_PER_RUN), so a new request fails there until both are recounted.
-REQUESTS_PER_RUN = {'oci': 9, 'otel': 11}
+REQUESTS_PER_RUN = {'oci': 9, 'otel': 14}
 # The Dashboards page read of the OTel stack is redirected three times, through the anonymous
 # sign-in and into the default workspace, and each hop has its own socket timeout.
 REDIRECT_HOPS = {'oci': 0, 'otel': 3}
@@ -166,11 +166,15 @@ class RetryTests(unittest.TestCase):
         for stack in self.CHECKS:
             _, calls, _ = self.attempt(stack, 99)
             total += sum(int(call.split()[1]) for call in calls if call.startswith(('timeout ', 'sleep ')))
-        # The alert decision is bounded by its own timeouts; checkout and the
-        # Slack post are allowed 60 s together.
+        # The alert decision and the Slack post are bounded by their own
+        # timeouts; at most one of the two Slack steps runs. Checkout is
+        # allowed 30 s.
         decision = sum(int(seconds) for seconds in re.findall(r'\btimeout (\d+) ', STEPS['Decide whether to notify']['run']))
         self.assertEqual(90, decision)
-        self.assertLessEqual(total + decision + 60, JOB['timeout-minutes'] * 60)
+        posts = [[int(seconds) for seconds in re.findall(r'\btimeout (\d+) ', STEPS[name]['run'])]
+                 for name in ('Send Slack notification on failure', 'Send Slack notification on recovery')]
+        self.assertEqual([[90], [90]], posts)
+        self.assertLessEqual(total + decision + max(map(sum, posts)) + 30, JOB['timeout-minutes'] * 60)
         self.assertGreater(total, 3 * sum(WORST_CASE_RUN_SECONDS.values()))
 
 

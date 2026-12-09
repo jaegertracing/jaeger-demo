@@ -770,14 +770,30 @@ REST port is refused.
   namespaces with the Secrets, so it creates the namespaces and runs `bootstrap`
   again before it installs anything
   ([OpenSearch credentials](../examples/otel-demo/README.md#opensearch-credentials)).
-- **Known gap.** `POST /api/ui_metric/report` on Dashboards stores usage
-  counters with the server's own identity (`kibanaserver`), and no Dashboards
-  setting removes the route. A visitor can add small counter documents, under
-  names the visitor chooses, to the Dashboards index. It cannot change or delete
-  an object, and the trace indices are unaffected. The maintainer accepted this
-  for [#42](https://github.com/jaegertracing/jaeger-demo/issues/42) on November
-  30, 2026; [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)
-  tracks refusing the route at the public boundary.
+- **The usage-counter route.** `POST /api/ui_metric/report` on Dashboards
+  stores usage counters with the server's own identity (`kibanaserver`), which
+  the visitor's role does not cover, and no Dashboards setting removes the route.
+  The Ingress `opensearch/opensearch-demo-refused-routes` refuses it with 403 at
+  the public boundary, with and without a `/w/<id>/` workspace prefix, and
+  every path that holds a backslash, which Dashboards' workspace handling turns
+  into a slash. A request whose dot segment removes a segment holding a
+  backslash still reaches the route
+  ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
+  `stack_health.py --stack otel` probes both forms and one backslash path
+  ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). Its probes
+  send a body Dashboards rejects, so a probe that reaches an open route stores
+  nothing. Browsers that still report usage get the same 403. Like every
+  companion object it carries `helm.sh/resource-policy: keep`, so reverting the
+  change and deploying again leaves it in place, still refusing the route and
+  still making every path of the host a regular expression. To remove it, delete
+  it by name after the revert is deployed, then check that `/` and
+  `/w/observability/app/explore` load and that the route answers Dashboards
+  again:
+
+  <!-- not-rehearsed: removes the refusal from production, only after a reviewed revert -->
+  ```bash
+  kubectl --namespace opensearch delete ingress opensearch-demo-refused-routes
+  ```
 
 ### Enabling the security plugin
 

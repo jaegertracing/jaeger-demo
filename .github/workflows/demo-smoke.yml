@@ -25,10 +25,10 @@ jobs:
     # 135 s and 240 s, and an attempt is killed after 150 s and 255 s. That is
     # 3 * 150 + 2 * 20 = 490 s for OCI and 3 * 255 + 2 * 20 = 805 s for OTel,
     # together 1295 s, about 21.6 minutes. The alert decision is capped at 30 s
-    # for the run list plus 60 s for the helper, and checkout and the Slack
-    # post add about a minute, so the worst case is about 1445 s of the 1560 s
-    # limit, which leaves a margin of about two minutes.
-    timeout-minutes: 26
+    # for the run list plus 60 s for the helper, the Slack post at 90 s, and
+    # checkout takes well under 30 s, so the worst case is about 1505 s of the
+    # 1620 s limit, which leaves a margin of about two minutes.
+    timeout-minutes: 27
     # actions: read lets the alert decision list earlier runs of this workflow.
     permissions:
       actions: read

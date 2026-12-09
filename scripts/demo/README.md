@@ -170,9 +170,9 @@ Retries and alerts:
   killed after 150 seconds on the OCI stack and 255 on the OTel stack, whose run
   makes four requests more and whose Dashboards page read is redirected three
   times through the anonymous sign-in. The step fails only when all three
-  attempts fail, so one slow probe does not fail a run. The job limit is 26
-  minutes, above the worst case of about 24 minutes, of which the checks take
-  about 21.6. The retry lives in the workflow, not in `stack_health.py`.
+  attempts fail, so one slow probe does not fail a run. The job limit is 27
+  minutes, above the worst case of about 25 minutes, of which the checks take
+  about 21.6 and the alert decision and the Slack post up to 90 seconds each. The retry lives in the workflow, not in `stack_health.py`.
 - A final step runs `scripts/demo/smoke_alert.py` with this run's result, the
   event and the conclusions of the last 10 completed scheduled runs. A failure
   posts to Slack through `SLACK_WEBHOOK_URL` only when the previous scheduled

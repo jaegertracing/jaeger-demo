@@ -52,7 +52,11 @@ second path refuses every path that holds a backslash, raw or encoded as `%5C`:
 nginx on Linux keeps a backslash as an ordinary character, while Dashboards'
 workspace handling parses the URL as a WHATWG URL, turns each backslash into a
 slash and resolves dot segments, so no route-shaped expression could follow it
-([#256](https://github.com/jaegertracing/jaeger-demo/pull/256)). Its
+([#256](https://github.com/jaegertracing/jaeger-demo/pull/256)). It does
+not cover a request whose dot segment removes a segment holding a backslash:
+nginx removes the whole segment before it matches, while Dashboards removes
+only the part after the backslash
+([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). Its
 backend, `opensearch-dashboards:5601`, is never reached. It has no cert-manager
 annotation and shares the certificate the other OpenSearch Ingress requests. A
 replacement must refuse the same paths, matched after path normalization, and

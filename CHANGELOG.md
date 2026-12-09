@@ -32,7 +32,9 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   included. Dashboards stored what a visitor posted there under its own
   identity, so the visitor's read-only role did not cover it. The Ingress also
   refuses every path that holds a backslash, raw or encoded, because Dashboards'
-  workspace handling turns a backslash into a slash that nginx does not see. It
+  workspace handling turns a backslash into a slash that nginx does not see. A
+  request whose dot segment removes a segment holding a backslash still reaches
+  the route ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). It
   uses the ingress-nginx `use-regex` and `denylist-source-range` annotations,
   and the next deploy creates it in the `opensearch/demo-resources` release.
   `stack_health.py --stack otel` now requires that refusal with and without a

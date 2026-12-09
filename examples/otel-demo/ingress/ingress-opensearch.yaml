@@ -55,6 +55,10 @@ spec:
 #   route. No regular expression over nginx's path can follow the second step,
 #   and Dashboards puts no backslash in its own paths. It is written \x5c
 #   because nginx's configuration parser would consume a doubled backslash (#256).
+# - Known gap (#259): when a dot segment removes a segment that holds a
+#   backslash, as in /w/observability/api\ui_metric/../ui_metric/report, nginx
+#   removes the whole segment before it matches, while Dashboards removes only
+#   the part after the backslash, so the request still reaches the route.
 # - No cert-manager annotation: the Ingress above requests the certificate
 #   this one shares.
 apiVersion: networking.k8s.io/v1

@@ -345,7 +345,9 @@ the route. The second Ingress in
 `opensearch-demo-refused-routes`, refuses it with 403 before it reaches
 Dashboards, with and without a `/w/<id>/` workspace prefix, and also every
 path that holds a backslash, which Dashboards' workspace handling turns into a
-slash ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+slash. A request whose dot segment removes a segment holding a backslash still
+reaches it ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259))
+([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 
 ### OpenSearch disk alerts
 

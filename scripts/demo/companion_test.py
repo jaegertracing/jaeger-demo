@@ -331,6 +331,13 @@ class CompanionTest(unittest.TestCase):
                      "/w/x/api%5cui_metric/report", "/app/home\\x"):
             with self.subTest(path=path):
                 self.assertTrue(ingress_refuses(rule, path))
+        # Known gap (#259): a dot segment that removes a segment holding a backslash. nginx removes
+        # the whole segment before it matches; Dashboards splits it at the backslash first and keeps
+        # the route. The fix for #259 flips these to refused.
+        for path in ("/w/observability/api\\ui_metric/../ui_metric/report",
+                     "/w/observability/api\\ui_metric\\report\\x/.."):
+            with self.subTest(gap=path):
+                self.assertFalse(ingress_refuses(rule, path))
         # The smoke check's probes cover both paths: the first two the route, the third only the
         # refusal of every backslash path, so losing that path fails the live check too.
         route, backslash = ({"http": {"paths": [path]}} for path in rule["http"]["paths"])

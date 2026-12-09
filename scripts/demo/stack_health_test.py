@@ -432,7 +432,7 @@ class StackHealthTests(unittest.TestCase):
                          tuple(urlsplit(probe).path for probe in stack_health.USAGE_PROBES))
         for probe in stack_health.USAGE_PROBES:
             self.assertEqual(stack_health.DASHBOARDS, probe[:len(stack_health.DASHBOARDS)])
-        # Dashboards validates the body before it stores anything and answers {} with 400.
+        # An empty body: Dashboards answers it with 200 and an empty report, which stores no counter.
         self.assertEqual({}, json.loads(stack_health.USAGE_PROBE_BODY))
 
         def answering(target, outcome):

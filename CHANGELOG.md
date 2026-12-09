@@ -32,6 +32,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#260](https://github.com/jaegertracing/jaeger-demo/pull/260),
   refs [#220](https://github.com/jaegertracing/jaeger-demo/issues/220),
   [#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
+- `docs/MIGRATION.md` records the evidence for the two phase 8 exit criteria,
+  the post-adoption refactors' rollouts, generator restarts, the retained
+  revision ConfigMap and obsolete instructions, for the maintainer's decision,
+  and ticks neither
+  ([#262](https://github.com/jaegertracing/jaeger-demo/pull/262),
+  refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
 ### Fixed
 

@@ -46,6 +46,13 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   Python 3.15.2
   ([#254](https://github.com/jaegertracing/jaeger-demo/pull/254)).
 
+- `docs/MIGRATION.md` records the maintainer's acceptance of the removal of the
+  `kubectl-client-side-apply` field manager and of the TLS rollout on the
+  OpenSearch REST port
+  ([#258](https://github.com/jaegertracing/jaeger-demo/pull/258),
+  refs [#228](https://github.com/jaegertracing/jaeger-demo/issues/228),
+  [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+
 ## 2026-12-07
 
 ### Added

@@ -781,8 +781,8 @@ REST port is refused.
   ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
   `stack_health.py --stack otel` probes both forms and one backslash path
   ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). Its probes
-  send a body Dashboards rejects, so a probe that reaches an open route stores
-  nothing. Browsers that still report usage get the same 403. Like every
+  send `{}`, which Dashboards accepts with 200 as an empty report that adds no
+  counter, so a probe that reaches an open route stores nothing. Browsers that still report usage get the same 403. Like every
   companion object it carries `helm.sh/resource-policy: keep`, so reverting the
   change and deploying again leaves it in place, still refusing the route and
   still making every path of the host a regular expression. To remove it, delete

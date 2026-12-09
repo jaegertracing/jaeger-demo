@@ -33,6 +33,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   refs [#220](https://github.com/jaegertracing/jaeger-demo/issues/220),
   [#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
 
+### Fixed
+
+- The usage-counter probes of `stack_health.py` and the release notes no longer
+  say that Dashboards rejects the probe body `{}` with 400. Dashboards 3.10.0
+  accepts it with 200 as an empty report, which adds no counter, so a probe
+  that reaches an open route still stores nothing
+  ([#261](https://github.com/jaegertracing/jaeger-demo/pull/261),
+  refs [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+
 ### Security
 
 - A new Ingress, `opensearch/opensearch-demo-refused-routes`, refuses the

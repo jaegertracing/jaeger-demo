@@ -28,8 +28,9 @@ WRITE_PROBE_BODY = b'{"attributes":{"title":"jaeger-demo-read-only-probe"}}'
 # so OpenSearch cannot refuse them; the ingress opensearch-demo-refused-routes does (#220). The
 # probes post without and with a workspace prefix, and once through a raw backslash, which only
 # the ingress's refusal of every backslash path covers: Dashboards' workspace hook turns it into a
-# slash and resolves the dot segments (#256). The probe body is one Dashboards rejects with 400,
-# so a probe that reaches an open route stores nothing.
+# slash and resolves the dot segments (#256). The probe body is {}: Dashboards accepts it with
+# 200, filling in an empty report that adds no counter (seen in production on December 9), so a
+# probe that reaches an open route stores nothing.
 USAGE_PROBES = (DASHBOARDS + "/api/ui_metric/report", DASHBOARDS + "/w/observability/api/ui_metric/report",
                 DASHBOARDS + "/w/observability/api/x\\..\\ui_metric/report")
 USAGE_PROBE_BODY = b"{}"

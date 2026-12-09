@@ -1058,7 +1058,7 @@ De-adoption removes that metadata but leaves Helm's old entry in
 for review.
 
 Run it from the operator shell of [Helmfile adoption](#helmfile-adoption), with no
-deployment run queued or in progress. The planner reads all twelve objects by name
+deployment run queued or in progress. The planner reads all thirteen allowlisted objects by name
 with their managed fields, as the deployer:
 
 <!-- not-rehearsed: the helmfile-deploy rehearsal runs the same planner and script as the deployer -->
@@ -1490,9 +1490,10 @@ running writers finish. Repeat the steps for each namespace to de-adopt, with
    EOF
    ```
 
-   In production, Helm created `opensearch/opensearch-demo-refused-routes` after
-   the adoption ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)),
-   so `adopted.json` does not name it and step 2 leaves its Helm metadata. Keep
+   In production, Helm creates `opensearch/opensearch-demo-refused-routes` on
+   the first deploy that includes it, after the adoption
+   ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)), so
+   `adopted.json` does not name it and step 2 leaves its Helm metadata. Keep
    the object, which refuses the Dashboards usage-counter route, and remove that
    metadata so that the scripts path owns it. Where the record names it, as when
    the scripts created it, step 2 has already done so:

@@ -59,7 +59,7 @@ replacement must refuse the same paths, matched after path normalization, and
 any path with a backslash, and
 `scripts/demo/stack_health.py --stack otel` checks that it does.
 
-`opensearch-demo-ingress` depends on two more annotations. Without a rewrite,
+`opensearch-demo-ingress` depends on three more annotations. Without a rewrite,
 ingress-nginx forwards the original request URI, which Dashboards normalizes
 differently from the path the controller matched: nginx merges `//` before it
 resolves `..`, Dashboards does not, so `/api/ui_metric//../report` matched as
@@ -69,10 +69,16 @@ resolves `..`, Dashboards does not, so `/api/ui_metric//../report` matched as
 with `nginx.ingress.kubernetes.io/use-regex`, makes the controller forward its
 normalized path instead, escaped again, with the query string unchanged.
 ingress-nginx sorts this shorter path after both refusal paths. An encoded
-slash (`%2F`) in a path reaches Dashboards as a real slash. A replacement must
-forward the path it matched, or refuse every path whose normalization differs
-between it and Dashboards, and `stack_health.py --stack otel` checks that
-`/api/ui_metric//../report` gets Dashboards' own 404.
+slash (`%2F`) in a path reaches Dashboards as a real slash.
+`nginx.ingress.kubernetes.io/upstream-vhost: opensearch.demo.jaegertracing.io`
+sends that host as the `Host` header instead of the client's: Dashboards builds
+the URL its workspace handling reads from it, and nginx accepts a backslash
+after the port, so a `Host` of
+`opensearch.demo.jaegertracing.io:\w\observability\api\ui_metric\report?`
+made any path reach the route. A replacement must forward the path it matched
+and a fixed `Host`, or refuse every request whose normalization differs between
+it and Dashboards, and `stack_health.py --stack otel` checks that
+`/api/ui_metric//../report` with such a `Host` gets Dashboards' own 404.
 
 The other source backends are `jaeger-query-clusterip:16686` and
 `jaeger-hotrod:80`, `opensearch-dashboards:5601`, and `frontend-proxy:8080`.

@@ -115,8 +115,11 @@ def ingress_refuses(rule, path):
     return any(re.match(p["path"], normalized, re.IGNORECASE) for p in rule["http"]["paths"])
 
 
-# Request targets that reached the usage-counter route in production on December 9 although the
-# refusal Ingress was in place: nginx matched a path without the route's segments (#259).
+# Request targets that reach the usage-counter route when the original request URI is forwarded,
+# although the refusal Ingress is in place: nginx matches a path without the route's segments
+# (#259). The first three and the first backslash form answered 200 in production on December 9,
+# both backslash forms reached the backend on kind with ingress-nginx v1.15.1, and the models
+# above route the rest to it.
 DETOURS = ("/api/ui_metric//../report", "/w/observability/api/ui_metric//../report",
            "/api/ui_metric//%2e%2e/report", "/w/observability/api/ui_metric//%2E%2E/report",
            "/api/ui_metric///../../report", "/api/ui_metric/x//../../report",
@@ -366,8 +369,13 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual({"cert-manager.io/cluster-issuer": "letsencrypt-prod",
                           "nginx.ingress.kubernetes.io/use-regex": "true",
                           "nginx.ingress.kubernetes.io/rewrite-target": "/$1",
+                          "nginx.ingress.kubernetes.io/upstream-vhost": "opensearch.demo.jaegertracing.io",
                           "helm.sh/resource-policy": "keep"}, served["metadata"]["annotations"])
         rule, = served["spec"]["rules"]
+        # Dashboards builds the URL its workspace hook reads from the Host header, so the ingress
+        # sends the rule's own host rather than the client's, which may carry a path after the port.
+        self.assertEqual(rule["host"], served["metadata"]["annotations"]["nginx.ingress.kubernetes.io/upstream-vhost"])
+        self.assertEqual(urlsplit(stack_health.DASHBOARDS).netloc, rule["host"])
         path, = rule["http"]["paths"]
         self.assertEqual(("/((?s:.*))", "ImplementationSpecific"), (path["path"], path["pathType"]))
         self.assertEqual({"name": "opensearch-dashboards", "port": {"number": 5601}}, path["backend"]["service"])

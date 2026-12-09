@@ -777,14 +777,32 @@ REST port is refused.
   the public boundary, with and without a `/w/<id>/` workspace prefix, and
   every path that holds a backslash, which Dashboards' workspace handling turns
   into a slash. The served Ingress `opensearch/opensearch-demo-ingress` forwards
-  the path nginx matched, not the original request URI, so a request whose
-  route segment nginx removes before it matches, such as
-  `/api/ui_metric//../report`, reaches Dashboards as `/api/report` and gets a
-  404 ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
+  the path nginx matched, not the original request URI, and its own host as the
+  `Host` header, from which Dashboards builds the URL its workspace handling
+  reads. So a request whose route segment nginx removes before it matches, such
+  as `/api/ui_metric//../report`, reaches Dashboards as `/api/report` and gets a
+  404, and so does one whose `Host` header carries the route after its port
+  ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
   `stack_health.py --stack otel` probes both forms, one backslash path and
-  that one ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
-  Reverting the forwarding and deploying again restores the original request
-  URI and reopens that path to the route. Its probes
+  that request with such a `Host` header
+  ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+  Reverting the forwarding and deploying it with Helmfile restores the original
+  request URI and `Host` and reopens those requests to the route. A revert
+  deployed with the scripts engine after the companions are de-adopted must
+  first remove the three annotations, because that `kubectl apply` has no
+  record of setting them and keeps them
+  ([de-adoption](cutover.md#de-adopt-companion-releases)); with
+  `rewrite-target` left on the `/` path, every Dashboards request would go to
+  `/`:
+
+  <!-- not-rehearsed: only before a scripts-engine revert after de-adoption -->
+  ```bash
+  kubectl --namespace opensearch annotate ingress opensearch-demo-ingress \
+    nginx.ingress.kubernetes.io/rewrite-target- nginx.ingress.kubernetes.io/use-regex- \
+    nginx.ingress.kubernetes.io/upstream-vhost-
+  ```
+
+   Its probes
   send `{}`, which Dashboards accepts with 200 as an empty report that adds no
   counter, so a probe that reaches an open route stores nothing. Browsers that still report usage get the same 403. Like every
   companion object it carries `helm.sh/resource-policy: keep`, so reverting the

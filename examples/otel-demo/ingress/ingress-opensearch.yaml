@@ -13,6 +13,11 @@
 # rewrite-target needs a regular-expression path, and ingress-nginx sorts this
 # 10-character path after both longer refusal paths. (?s:...) lets "." match a
 # decoded line feed (%0A), as in the refusal paths.
+# upstream-vhost sends this host as the Host header instead of the client's.
+# Dashboards builds the URL its workspace hook reads from the Host header, and
+# nginx accepts a backslash after the port, so a Host of
+# opensearch.demo.jaegertracing.io:\w\observability\api\ui_metric\report?
+# made any path reach the usage-counter route (#259).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -22,6 +27,7 @@ metadata:
     cert-manager.io/cluster-issuer: letsencrypt-prod
     nginx.ingress.kubernetes.io/use-regex: "true"
     nginx.ingress.kubernetes.io/rewrite-target: /$1
+    nginx.ingress.kubernetes.io/upstream-vhost: opensearch.demo.jaegertracing.io
 spec:
   ingressClassName: nginx
   rules:

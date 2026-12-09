@@ -348,10 +348,12 @@ path that holds a backslash, which Dashboards' workspace handling turns into a
 slash ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). The
 first Ingress, `opensearch-demo-ingress`, forwards the path nginx matched
 (decoded, dot segments resolved, slashes merged) rather than the original
-request URI, so Dashboards routes the path the refusal checks. Before that,
-`/api/ui_metric//../report` reached the route: nginx merges the slashes before
-it resolves `..` and Dashboards does not
-([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). An encoded
+request URI, and its own host as the `Host` header, so Dashboards routes the
+path the refusal checks. Before that, `/api/ui_metric//../report` reached the
+route, because nginx merges the slashes before it resolves `..` and Dashboards
+does not, and so did any path with a `Host` header that carried the route after
+its port, because Dashboards builds the URL its workspace handling reads from
+that header ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). An encoded
 slash (`%2F`) in a path therefore reaches Dashboards as a real slash; the
 demo's saved-object and workspace IDs hold none.
 

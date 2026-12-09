@@ -77,9 +77,13 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   routed it to `/api/ui_metric/report`. The backslash forms of
   [#259](https://github.com/jaegertracing/jaeger-demo/issues/259) are closed
   the same way. An encoded slash (`%2F`) in a path now reaches Dashboards as a
-  real slash. `stack_health.py --stack otel` posts once more, to
-  `/api/ui_metric//../report`, and requires Dashboards' own 404, so each OTel
-  attempt of the smoke check is killed after 285 seconds
+  real slash. The Ingress also sends its own host as the `Host` header
+  (`upstream-vhost`): Dashboards builds the URL its workspace handling reads
+  from that header, so a `Host` that carried the route after its port made any
+  path reach it. `stack_health.py --stack otel` posts once more, to
+  `/api/ui_metric//../report` with such a `Host` header, and requires
+  Dashboards' own 404, so each OTel attempt of the smoke check is killed after
+  285 seconds
   ([#PRNUM](https://github.com/jaegertracing/jaeger-demo/pull/PRNUM),
   refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
 

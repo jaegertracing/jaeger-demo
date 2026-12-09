@@ -22,6 +22,17 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-10
+
+### Changed
+
+- `docs/MIGRATION.md` records the production rollout of the forwarding of
+  nginx's normalized path and a fixed `Host` to OpenSearch Dashboards, and the
+  public answers to the known usage-counter detours read afterwards
+  ([#265](https://github.com/jaegertracing/jaeger-demo/pull/265),
+  refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259),
+  [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+
 ## 2026-12-09
 
 ### Changed

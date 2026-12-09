@@ -541,5 +541,6 @@ Exit criteria:
     - Dashboards 3.10.0 accepts the body `{}` with 200, as the request above shows, and does not reject it with 400 as the comments in `scripts/demo/stack_health.py` and `stack_health_test.py` and the release notes say. Its handler fills in an empty report, which adds no counter, so a probe that reaches the route still stores nothing.
     - No scheduled deployment or smoke check has run this commit yet.
     - The new Ingress was not read from the cluster; the release revision and the public answers show it.
+  - The squash commit `88f28ef` kept `Fixes #220` from the message of an earlier commit of #256, so GitHub closed #220 at 18:05:19 UTC on the merge, although the pull request linked no issue. #220 was reopened at 18:33 UTC.
   - Not done: the maintainer's acceptance of this rollout. #220 stays open for #259, and #42 for #220.
 - Add delivering PR links, merged commits and evidence as phases complete. Do not mark planned work complete.

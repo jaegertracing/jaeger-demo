@@ -1,6 +1,7 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -39,10 +40,87 @@ def nginx_normalized(path):
     return normalized
 
 
+# Bytes nginx percent-encodes when it forwards a rewritten URI (NGX_ESCAPE_URI, the uri[] table of
+# src/core/ngx_string.c, the same in nginx 1.21.6 and 1.27.1).
+NGX_ESCAPE_URI = frozenset(range(0x21)) | frozenset(b'"#%<>?\\^`{|}') | frozenset(range(0x7F, 0x100))
+
+
+def nginx_forwarded(path):
+    """What opensearch-demo-ingress forwards with rewrite-target /$1: nginx's normalized path, escaped
+    again, and the original query string."""
+    escaped = "".join(chr(b) if b not in NGX_ESCAPE_URI else "%%%02X" % b
+                      for b in nginx_normalized(path).encode("latin-1"))
+    return escaped + ("?" + path.split("?", 1)[1] if "?" in path else "")
+
+
+def hapi_normalize(path):
+    """@hapi/call 9.0.1 Router.normalize, which Hapi 21 applies to every path it routes. Unlike
+    nginx it merges no slashes, so ".." removes the empty segment between two of them."""
+    if "%" in path:
+        path = re.sub("%[0-9a-fA-F]{2}", lambda m: m.group(0).upper(), path)
+        path = re.sub("%(?:2[146-9A-E]|3[0-9ABD]|4[0-9A-F]|5[0-9AF]|6[1-9A-F]|7[0-9AE])",
+                      lambda m: chr(int(m.group(0)[1:], 16)), path)
+    if "/." in path or path.startswith("."):
+        segments, normalized = path.split("/"), []
+        for segment in segments:
+            if segment == "..":
+                normalized = normalized[:-1]
+            elif segment != ".":
+                normalized.append(segment)
+        if segments[-1] in (".", ".."):
+            normalized.append("")
+        lead, path = path.startswith("/"), "/".join(normalized)
+        if lead and not path.startswith("/"):
+            path = "/" + path
+    return path
+
+
+def whatwg_pathname(target):
+    """The pathname of http://host<target> as a WHATWG URL parser (Node's URL) gives it: a backslash
+    separates segments, "%2e" is a dot, and dot segments are resolved, but nothing is decoded."""
+    path = re.sub("[\t\n\r]", "", re.split("[?#]", target, maxsplit=1)[0])
+    parts, segments = re.split(r"[/\\]", path)[1:], []
+    for last, part in ((i == len(parts) - 1, part) for i, part in enumerate(parts)):
+        if part.lower() in ("..", ".%2e", "%2e.", "%2e%2e"):
+            segments = segments[:-1] + ([""] if last else [])
+        elif part.lower() in (".", "%2e"):
+            segments += [""] if last else []
+        else:
+            segments.append("".join("%%%02X" % b if b <= 0x20 or b >= 0x7F or b in b'"<>`{}' else chr(b)
+                                    for b in part.encode()))
+    return "/" + "/".join(segments)
+
+
+def dashboards_route(target):
+    """The path OpenSearch Dashboards 3.10.0 routes a request target to. Hapi routes its normalized
+    path, unless the workspace hook (plugin.ts) finds /w/<id> in the WHATWG form of the URL, removes
+    it and has Hapi route what is left (#259)."""
+    routed = hapi_normalize(re.split("[?#]", target, maxsplit=1)[0])
+    seen = hapi_normalize(whatwg_pathname(target))
+    workspace = re.match("/w/([^/]*)", seen)
+    if workspace and workspace.group(1):
+        routed = hapi_normalize(whatwg_pathname(seen[workspace.end():] or "/"))
+    return routed
+
+
+def reaches_usage_route(target):
+    """Whether Dashboards would route the target to POST /api/ui_metric/report. Case and a trailing
+    slash are ignored, so the check errs towards reaching it."""
+    return dashboards_route(target).lower().rstrip("/") == "/api/ui_metric/report"
+
+
 def ingress_refuses(rule, path):
     """Whether a path of the refusal Ingress matches the request, as ingress-nginx would."""
     normalized = nginx_normalized(path)
     return any(re.match(p["path"], normalized, re.IGNORECASE) for p in rule["http"]["paths"])
+
+
+# Request targets that reached the usage-counter route in production on December 9 although the
+# refusal Ingress was in place: nginx matched a path without the route's segments (#259).
+DETOURS = ("/api/ui_metric//../report", "/w/observability/api/ui_metric//../report",
+           "/api/ui_metric//%2e%2e/report", "/w/observability/api/ui_metric//%2E%2E/report",
+           "/api/ui_metric///../../report", "/api/ui_metric/x//../../report",
+           "/w/observability/api\\ui_metric/../ui_metric/report", "/w/observability/api\\ui_metric\\report\\x/..")
 
 
 class CompanionTest(unittest.TestCase):
@@ -278,6 +356,46 @@ class CompanionTest(unittest.TestCase):
             with self.subTest(record=foreign), self.assertRaisesRegex(ValueError, "Unexpected recorded"):
                 release(recorded[:2] + foreign)
 
+    def test_the_served_ingress_forwards_the_path_the_refusal_ingress_checks(self):
+        # #259: without rewrite-target ingress-nginx forwards the original request URI, which
+        # Dashboards normalizes differently from the path nginx matched.
+        result = self.render("opensearch", source_values()["companions"]["opensearch"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = {obj["metadata"]["name"]: obj for obj in yaml.safe_load_all(result.stdout)}
+        served, refusal = rendered["opensearch-demo-ingress"], rendered["opensearch-demo-refused-routes"]
+        self.assertEqual({"cert-manager.io/cluster-issuer": "letsencrypt-prod",
+                          "nginx.ingress.kubernetes.io/use-regex": "true",
+                          "nginx.ingress.kubernetes.io/rewrite-target": "/$1",
+                          "helm.sh/resource-policy": "keep"}, served["metadata"]["annotations"])
+        rule, = served["spec"]["rules"]
+        path, = rule["http"]["paths"]
+        self.assertEqual(("/((?s:.*))", "ImplementationSpecific"), (path["path"], path["pathType"]))
+        self.assertEqual({"name": "opensearch-dashboards", "port": {"number": 5601}}, path["backend"]["service"])
+        # ingress-nginx orders a host's regular-expression locations longest path first and uses the
+        # first that matches, so both refusal paths must be longer than this one, which matches all.
+        refused = [p["path"] for p in refusal["spec"]["rules"][0]["http"]["paths"]]
+        self.assertTrue(all(len(p) > len(path["path"]) for p in refused))
+        self.assertTrue(all(re.match(path["path"], nginx_normalized(p), re.IGNORECASE | re.DOTALL)
+                            for p in ("/", "/app/home", "/w/observability/app/explore", "/x%0Ay")))
+        self.assertEqual("/app/home?x=1%2F2", nginx_forwarded("/app/home?x=1%2F2"))
+        refusal_rule = refusal["spec"]["rules"][0]
+        # Every target built from up to five of these segments is refused by nginx or routed by
+        # Dashboards to something other than the usage-counter route. The same targets forwarded
+        # unchanged, as before #259, include ones that reach it.
+        tokens = ("api", "ui_metric", "report", "w", "", "..", "%2e%2e", ".", "api\\ui_metric", "x\\..",
+                  "observability", "%2F")
+        reached = []
+        for size in range(1, 6):
+            for segments in itertools.product(tokens, repeat=size):
+                target = "/" + "/".join(segments)
+                if ingress_refuses(refusal_rule, target):
+                    continue
+                self.assertFalse(reaches_usage_route(nginx_forwarded(target)), target)
+                if reaches_usage_route(target):
+                    reached.append(target)
+        self.assertIn("/api/ui_metric//../report", reached)
+        self.assertIn("/api//../ui_metric/report", reached)
+
     def test_the_rendered_refusal_ingress_denies_every_client_every_route_form_and_backslash_paths(self):
         # #220: losing the deny list, the regex switch or a path would reopen the usage-counter
         # route, and the probes in stack_health.py would only notice after a deployment.
@@ -331,19 +449,25 @@ class CompanionTest(unittest.TestCase):
                      "/w/x/api%5cui_metric/report", "/app/home\\x"):
             with self.subTest(path=path):
                 self.assertTrue(ingress_refuses(rule, path))
-        # Known gap (#259): a dot segment that removes a segment holding a backslash. nginx removes
-        # the whole segment before it matches; Dashboards splits it at the backslash first and keeps
-        # the route. The fix for #259 flips these to refused.
-        for path in ("/w/observability/api\\ui_metric/../ui_metric/report",
-                     "/w/observability/api\\ui_metric\\report\\x/.."):
-            with self.subTest(gap=path):
+        # #259: forms whose route segment nginx removes before it matches, by resolving ".." against
+        # a segment that holds a backslash or after merging "//". No path here can refuse them; the
+        # served Ingress forwards nginx's normalized path, so Dashboards does not route them to the
+        # usage-counter route (test_the_served_ingress_forwards_the_path_the_refusal_ingress_checks).
+        for path in DETOURS:
+            with self.subTest(detour=path):
                 self.assertFalse(ingress_refuses(rule, path))
+                self.assertTrue(reaches_usage_route(path))
+                self.assertFalse(reaches_usage_route(nginx_forwarded(path)))
         # The smoke check's probes cover both paths: the first two the route, the third only the
-        # refusal of every backslash path, so losing that path fails the live check too.
+        # refusal of every backslash path, so losing that path fails the live check too. The
+        # detour probe is refused by neither and needs the served Ingress's rewrite.
         route, backslash = ({"http": {"paths": [path]}} for path in rule["http"]["paths"])
         probes = [urlsplit(probe).path for probe in stack_health.USAGE_PROBES]
         self.assertEqual([True, True, False], [ingress_refuses(route, probe) for probe in probes])
         self.assertTrue(ingress_refuses(backslash, probes[2]))
+        detour = urlsplit(stack_health.DETOUR_PROBE).path
+        self.assertIn(detour, DETOURS)
+        self.assertEqual("/api/report", dashboards_route(nginx_forwarded(detour)))
         for path in ("/", "/app/home", "/w/observability/app/explore", "/api/status",
                      "/w/observability/api/saved_objects/x", "/api/saved_objects/index-pattern/x"):
             with self.subTest(path=path):

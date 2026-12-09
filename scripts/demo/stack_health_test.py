@@ -37,7 +37,7 @@ def trace(service, at, kind=None, *more):
 
 DISPATCHED = b'{"Driver":"T727756C","ETA":120000000000}'
 # The requests of one run of each stack. smoke_workflow_test.py budgets the smoke check by them.
-REQUESTS_PER_RUN = {"oci": 9, "otel": 14}
+REQUESTS_PER_RUN = {"oci": 9, "otel": 15}
 
 
 REFUSAL = ("no permissions for [indices:data/write/index] and User [name=opendistro_security_anonymous, "
@@ -58,6 +58,14 @@ INGRESS_PAGE = (b"<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\
 def ingress_refused(url, code=403, body=INGRESS_PAGE):
     """What ingress-nginx answers for a path its deny list refuses."""
     return urllib.error.HTTPError(url, code, "Forbidden", None, io.BytesIO(body))
+
+
+NOT_FOUND = b'{"statusCode":404,"error":"Not Found","message":"Not Found"}'
+
+
+def unrouted(url, code=404, body=NOT_FOUND):
+    """What Dashboards answers for a path that no route takes."""
+    return urllib.error.HTTPError(url, code, "Not Found", None, io.BytesIO(body))
 
 
 class Unreadable(urllib.error.HTTPError):
@@ -82,6 +90,8 @@ def public_stack(stack, spans, metrics, functional=DISPATCHED):
             raise refused_write()
         if url in stack_health.USAGE_PROBES and post == stack_health.USAGE_PROBE_BODY:
             raise ingress_refused(url)
+        if url == stack_health.DETOUR_PROBE and post == stack_health.USAGE_PROBE_BODY:
+            raise unrouted(url)
         assert post is None, url
         if url == base + ("/" if stack == "oci" else "/search"):
             return ui
@@ -202,6 +212,11 @@ class StackHealthTests(unittest.TestCase):
                     self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
                     self.assertIn(stack_health.WRITE_PROBE, seen[:-1])
                     raise ingress_refused(url)
+                if url == stack_health.DETOUR_PROBE:
+                    self.assertEqual("otel", stack)
+                    self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
+                    self.assertTrue(set(stack_health.USAGE_PROBES) <= set(seen[:-1]))
+                    raise unrouted(url)
                 self.assertIsNone(post)
                 if url == base + ("/" if stack == "oci" else "/search"):
                     return ui
@@ -472,6 +487,43 @@ class StackHealthTests(unittest.TestCase):
             with self.subTest(target=target, refused="nginx page"):
                 self.assertTrue(stack_health.check("otel", answering(target, ingress_refused(target)))
                                 ["uiTrackingMatched"])
+
+    def test_dashboards_must_answer_404_for_a_path_whose_route_segment_nginx_removed(self):
+        # #259: nginx matches /api/report, so only the path opensearch-demo-ingress forwards decides
+        # whether Dashboards routes the post to the usage-counter route.
+        now = datetime.now(timezone.utc)
+        healthy = public_stack("otel", [(now - timedelta(seconds=20), SERVER)],
+                               lambda name, query: json.dumps(metric(now - timedelta(minutes=2), 1)).encode())
+        probe = stack_health.DETOUR_PROBE
+        self.assertEqual(stack_health.DASHBOARDS + "/api/ui_metric//../report", probe)
+        self.assertNotIn(probe, stack_health.USAGE_PROBES)
+
+        def answering(outcome):
+            def read(url, post=None):
+                if url != probe:
+                    return healthy(url, post)
+                self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            return read
+
+        # The route took it (accepted), or the 404 is not Dashboards' own for the probe's URL: the
+        # ingress's default backend, another host, plain http, a redirect, a different JSON body.
+        for label, outcome in (("accepted", b'{"status":"ok"}'),
+                               ("no session", unrouted(probe, 401, b'{"statusCode":401}')),
+                               ("ingress 403", ingress_refused(probe)),
+                               ("error", unrouted(probe, 500, b'{"statusCode":500}')),
+                               ("default backend", unrouted(probe, body=b"<html><center>nginx</center></html>")),
+                               ("another host", unrouted("https://login.example.org/denied")),
+                               ("plain http", unrouted(probe.replace("https:", "http:"))),
+                               ("redirected", unrouted(stack_health.DASHBOARDS + "/app/login")),
+                               ("other JSON", unrouted(probe, body=b'{"statusCode":404}')),
+                               ("a list", unrouted(probe, body=b"[]")),
+                               ("empty", unrouted(probe, body=b""))):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, re.escape("did not answer 404 for /api/ui_metric//../report")):
+                stack_health.check("otel", answering(outcome))
+        self.assertTrue(stack_health.check("otel", answering(unrouted(probe)))["uiTrackingMatched"])
 
     def test_reads_keep_the_session_cookie_and_a_write_carries_the_dashboards_headers(self):
         sent = []

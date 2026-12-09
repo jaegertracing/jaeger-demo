@@ -33,6 +33,11 @@ WRITE_PROBE_BODY = b'{"attributes":{"title":"jaeger-demo-read-only-probe"}}'
 # probe that reaches an open route stores nothing.
 USAGE_PROBES = (DASHBOARDS + "/api/ui_metric/report", DASHBOARDS + "/w/observability/api/ui_metric/report",
                 DASHBOARDS + "/w/observability/api/x\\..\\ui_metric/report")
+# nginx merges the "//" before it resolves "..", so it matches /api/report, which the ingress does
+# not refuse; Dashboards, given the original path, let ".." remove the empty segment and routed it
+# to the usage-counter route (#259). opensearch-demo-ingress forwards nginx's path instead, so
+# Dashboards must answer this probe with its own 404 for /api/report.
+DETOUR_PROBE = DASHBOARDS + "/api/ui_metric//../report"
 USAGE_PROBE_BODY = b"{}"
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 STACKS = {
@@ -118,6 +123,22 @@ def ingress_refusal(error, probe):
         return False
     return (isinstance(body, bytes) and b"<title>403 Forbidden</title>" in body
             and b"<center>nginx</center>" in body)
+
+
+def dashboards_not_found(error, probe):
+    """Whether Dashboards itself answered the probe with its JSON 404, so no route took it.
+
+    As for ingress_refusal, the answer must be for the probe's own URL. A 200 means a route
+    accepted the post, and a 404 from anything but Dashboards, such as the ingress's default
+    backend, says nothing about which path Dashboards was given.
+    """
+    if error.code != 404 or error.url != probe:
+        return False
+    try:
+        answer = json.loads(error.read(65536))
+    except (AttributeError, OSError, ValueError):
+        return False
+    return answer == {"statusCode": 404, "error": "Not Found", "message": "Not Found"}
 
 
 def fetch(url, *, timeout=15, post=None):
@@ -253,6 +274,13 @@ def check(stack, read=fetch, *, tracking=None, since=None):
                 refused = ingress_refusal(error, probe)
             if not refused:
                 raise ValueError(f"The ingress did not refuse {urllib.parse.urlsplit(probe).path}")
+        unrouted = False
+        try:
+            read(DETOUR_PROBE, post=USAGE_PROBE_BODY)
+        except urllib.error.HTTPError as error:
+            unrouted = dashboards_not_found(error, DETOUR_PROBE)
+        if not unrouted:
+            raise ValueError(f"Dashboards did not answer 404 for {urllib.parse.urlsplit(DETOUR_PROBE).path}")
     catalog = json.loads(read(base + "/api/v3/services"))
     services = catalog.get("services", [])
     if "error" in catalog or not isinstance(services, list) or not all(isinstance(s, str) for s in services):

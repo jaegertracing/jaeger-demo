@@ -68,6 +68,20 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   90-second bound on the Slack post
   ([#256](https://github.com/jaegertracing/jaeger-demo/pull/256),
   refs [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+- `opensearch/opensearch-demo-ingress` now forwards the path ingress-nginx
+  matched (decoded, dot segments resolved, slashes merged) to OpenSearch
+  Dashboards instead of the original request URI, through the `use-regex` and
+  `rewrite-target` annotations on the path `/((?s:.*))`. Before, a request such
+  as `/api/ui_metric//../report` still reached the usage-counter route: nginx
+  matched it as `/api/report`, while Dashboards, which does not merge slashes,
+  routed it to `/api/ui_metric/report`. The backslash forms of
+  [#259](https://github.com/jaegertracing/jaeger-demo/issues/259) are closed
+  the same way. An encoded slash (`%2F`) in a path now reaches Dashboards as a
+  real slash. `stack_health.py --stack otel` posts once more, to
+  `/api/ui_metric//../report`, and requires Dashboards' own 404, so each OTel
+  attempt of the smoke check is killed after 285 seconds
+  ([#PRNUM](https://github.com/jaegertracing/jaeger-demo/pull/PRNUM),
+  refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
 
 ## 2026-12-08
 

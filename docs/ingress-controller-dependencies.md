@@ -29,7 +29,7 @@ All six specify `ingressClassName: nginx`. The OCI file omits a namespace;
 | `default/jaeger-demo-ingress` | [OCI ingress](../examples/oci/ingress.yaml) | `demo.jaegertracing.io`: `/jaeger`, `/grafana`, `/hotrod`, all `Prefix` | `demo-jaeger-tls` |
 | `default/jaeger-root-redirect` | [OCI ingress](../examples/oci/ingress.yaml) | `demo.jaegertracing.io`: `/`, `Prefix` | `demo-jaeger-tls` |
 | `jaeger/jaeger-demo-ingress` | [Jaeger ingress](../examples/otel-demo/ingress/ingress-jaeger.yaml) | `jaeger.demo.jaegertracing.io` and `hotrod.demo.jaegertracing.io`: `/`, `Prefix` | `jaeger-demo-tls` |
-| `opensearch/opensearch-demo-ingress` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/`, `Prefix` | `opensearch-demo-tls` |
+| `opensearch/opensearch-demo-ingress` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/((?s:.*))`, `ImplementationSpecific` | `opensearch-demo-tls` |
 | `opensearch/opensearch-demo-refused-routes` | [OpenSearch ingress](../examples/otel-demo/ingress/ingress-opensearch.yaml) | `opensearch.demo.jaegertracing.io`: `/(?s:.*/)?api/ui_metric` and `/(?s:.*)\x5c`, `ImplementationSpecific` | `opensearch-demo-tls` |
 | `otel-demo/otel-demo-ingress` | [Shop ingress](../examples/otel-demo/ingress/ingress-otel-demo.yaml) | `shop.demo.jaegertracing.io`: `/`, `Prefix` | `otel-demo-tls` |
 
@@ -47,21 +47,32 @@ is `0.0.0.0/0,::/0`, so the controller answers 403 to every client.
 `nginx.ingress.kubernetes.io/use-regex` makes its paths regular expressions,
 because Dashboards accepts any workspace ID in `/w/<id>/`; ingress-nginx then
 matches every path of `opensearch.demo.jaegertracing.io` as a case-insensitive
-regular expression, the `/` path of `opensearch-demo-ingress` included. Its
+regular expression. Its
 second path refuses every path that holds a backslash, raw or encoded as `%5C`:
 nginx on Linux keeps a backslash as an ordinary character, while Dashboards'
 workspace handling parses the URL as a WHATWG URL, turns each backslash into a
 slash and resolves dot segments, so no route-shaped expression could follow it
-([#256](https://github.com/jaegertracing/jaeger-demo/pull/256)). It does
-not cover a request whose dot segment removes a segment holding a backslash:
-nginx removes the whole segment before it matches, while Dashboards removes
-only the part after the backslash
-([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). Its
+([#256](https://github.com/jaegertracing/jaeger-demo/pull/256)). Its
 backend, `opensearch-dashboards:5601`, is never reached. It has no cert-manager
 annotation and shares the certificate the other OpenSearch Ingress requests. A
 replacement must refuse the same paths, matched after path normalization, and
 any path with a backslash, and
 `scripts/demo/stack_health.py --stack otel` checks that it does.
+
+`opensearch-demo-ingress` depends on two more annotations. Without a rewrite,
+ingress-nginx forwards the original request URI, which Dashboards normalizes
+differently from the path the controller matched: nginx merges `//` before it
+resolves `..`, Dashboards does not, so `/api/ui_metric//../report` matched as
+`/api/report` and still reached the usage-counter route
+([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
+`nginx.ingress.kubernetes.io/rewrite-target: /$1` on the path `/((?s:.*))`,
+with `nginx.ingress.kubernetes.io/use-regex`, makes the controller forward its
+normalized path instead, escaped again, with the query string unchanged.
+ingress-nginx sorts this shorter path after both refusal paths. An encoded
+slash (`%2F`) in a path reaches Dashboards as a real slash. A replacement must
+forward the path it matched, or refuse every path whose normalization differs
+between it and Dashboards, and `stack_health.py --stack otel` checks that
+`/api/ui_metric//../report` gets Dashboards' own 404.
 
 The other source backends are `jaeger-query-clusterip:16686` and
 `jaeger-hotrod:80`, `opensearch-dashboards:5601`, and `frontend-proxy:8080`.

@@ -158,7 +158,10 @@ requires OpenSearch to refuse a saved-object write from that session with 403
 then posts to the Dashboards usage-counter route, with and without a workspace
 prefix and once through a path with backslashes, and requires the ingress's own
 403 page for each
-([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). The spans and metrics
+([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). A last post
+to `/api/ui_metric//../report`, which nginx matches as `/api/report`, must get
+Dashboards' own 404, which shows that the ingress forwards the path it matched
+([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). The spans and metrics
 alone would pass on the OCI stack while dispatches hang, because the kubelet's
 probes of HotROD are `frontend` spans too. The smoke check is a routine check of
 current traffic. The deployment

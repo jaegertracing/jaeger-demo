@@ -776,11 +776,15 @@ REST port is refused.
   The Ingress `opensearch/opensearch-demo-refused-routes` refuses it with 403 at
   the public boundary, with and without a `/w/<id>/` workspace prefix, and
   every path that holds a backslash, which Dashboards' workspace handling turns
-  into a slash. A request whose dot segment removes a segment holding a
-  backslash still reaches the route
-  ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
-  `stack_health.py --stack otel` probes both forms and one backslash path
-  ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). Its probes
+  into a slash. The served Ingress `opensearch/opensearch-demo-ingress` forwards
+  the path nginx matched, not the original request URI, so a request whose
+  route segment nginx removes before it matches, such as
+  `/api/ui_metric//../report`, reaches Dashboards as `/api/report` and gets a
+  404 ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
+  `stack_health.py --stack otel` probes both forms, one backslash path and
+  that one ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+  Reverting the forwarding and deploying again restores the original request
+  URI and reopens that path to the route. Its probes
   send `{}`, which Dashboards accepts with 200 as an empty report that adds no
   counter, so a probe that reaches an open route stores nothing. Browsers that still report usage get the same 403. Like every
   companion object it carries `helm.sh/resource-policy: keep`, so reverting the

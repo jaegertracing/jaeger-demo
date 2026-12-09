@@ -84,7 +84,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   `/api/ui_metric//../report` with such a `Host` header, and requires
   Dashboards' own 404, so each OTel attempt of the smoke check is killed after
   285 seconds
-  ([#PRNUM](https://github.com/jaegertracing/jaeger-demo/pull/PRNUM),
+  ([#263](https://github.com/jaegertracing/jaeger-demo/pull/263),
   refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
 
 ## 2026-12-08

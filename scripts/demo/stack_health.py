@@ -25,10 +25,13 @@ DASHBOARDS = "https://opensearch.demo.jaegertracing.io"
 WRITE_PROBE = DASHBOARDS + "/api/saved_objects/index-pattern/jaeger-demo-read-only-probe"
 WRITE_PROBE_BODY = b'{"attributes":{"title":"jaeger-demo-read-only-probe"}}'
 # Dashboards stores usage counters posted to this route with its own identity, not the visitor's,
-# so OpenSearch cannot refuse them; the ingress opensearch-demo-refused-routes does (#220), with
-# and without a workspace prefix. The probe body is one Dashboards rejects with 400, so a probe
-# that reaches an open route stores nothing.
-USAGE_PROBES = (DASHBOARDS + "/api/ui_metric/report", DASHBOARDS + "/w/observability/api/ui_metric/report")
+# so OpenSearch cannot refuse them; the ingress opensearch-demo-refused-routes does (#220). The
+# probes post without and with a workspace prefix, and once through a raw backslash, which only
+# the ingress's refusal of every backslash path covers: Dashboards' workspace hook turns it into a
+# slash and resolves the dot segments (#256). The probe body is one Dashboards rejects with 400,
+# so a probe that reaches an open route stores nothing.
+USAGE_PROBES = (DASHBOARDS + "/api/ui_metric/report", DASHBOARDS + "/w/observability/api/ui_metric/report",
+                DASHBOARDS + "/w/observability/api/x\\..\\ui_metric/report")
 USAGE_PROBE_BODY = b"{}"
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 STACKS = {

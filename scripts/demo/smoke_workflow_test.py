@@ -22,7 +22,7 @@ STEPS = {step['name']: step for step in JOB['steps'] if 'name' in step}
 # One stack_health.py run makes this many sequential requests, each with the
 # 15 s socket timeout set in stack_health.fetch. stack_health_test.py pins the
 # counts (REQUESTS_PER_RUN), so a new request fails there until both are recounted.
-REQUESTS_PER_RUN = {'oci': 9, 'otel': 13}
+REQUESTS_PER_RUN = {'oci': 9, 'otel': 14}
 # The Dashboards page read of the OTel stack is redirected three times, through the anonymous
 # sign-in and into the default workspace, and each hop has its own socket timeout.
 REDIRECT_HOPS = {'oci': 0, 'otel': 3}

@@ -47,6 +47,14 @@ spec:
 #   %0A to a line feed, which "." does not match, so the scoped (?s:...) makes
 #   "." match it too. The path keeps its leading slash, which the Kubernetes
 #   API requires even for ImplementationSpecific (#256).
+# - The second path refuses every path that holds a backslash, raw or encoded
+#   as %5C. nginx on Linux treats a backslash as an ordinary character, but
+#   Dashboards' workspace hook parses the URL as a WHATWG URL, which turns each
+#   backslash into a slash and then resolves dot segments, so both
+#   /w/x\api\ui_metric/report and /w/x/api/y\..\ui_metric/report reach the
+#   route. No regular expression over nginx's path can follow the second step,
+#   and Dashboards puts no backslash in its own paths. It is written \x5c
+#   because nginx's configuration parser would consume a doubled backslash (#256).
 # - No cert-manager annotation: the Ingress above requests the certificate
 #   this one shares.
 apiVersion: networking.k8s.io/v1
@@ -64,6 +72,13 @@ spec:
       http:
         paths:
           - path: /(?s:.*/)?api/ui_metric
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: opensearch-dashboards
+                port:
+                  number: 5601
+          - path: /(?s:.*)\x5c
             pathType: ImplementationSpecific
             backend:
               service:

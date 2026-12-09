@@ -775,7 +775,9 @@ REST port is refused.
   the visitor's role does not cover, and no Dashboards setting removes the route.
   The Ingress `opensearch/opensearch-demo-refused-routes` refuses it with 403 at
   the public boundary, with and without a `/w/<id>/` workspace prefix, and
-  `stack_health.py --stack otel` probes both forms
+  every path that holds a backslash, which Dashboards' workspace handling turns
+  into a slash. `stack_health.py --stack otel` probes both forms and one
+  backslash path
   ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). Its probes
   send a body Dashboards rejects, so a probe that reaches an open route stores
   nothing. Browsers that still report usage get the same 403. Like every

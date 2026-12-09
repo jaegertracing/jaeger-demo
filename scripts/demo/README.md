@@ -156,7 +156,8 @@ also signs in to the public Dashboards as a visitor, which needs no login, and
 requires OpenSearch to refuse a saved-object write from that session with 403
 ([OpenSearch credentials](../../docs/releases.md#opensearch-credentials)). It
 then posts to the Dashboards usage-counter route, with and without a workspace
-prefix, and requires the ingress's own 403 page for each
+prefix and once through a path with backslashes, and requires the ingress's own
+403 page for each
 ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). The spans and metrics
 alone would pass on the OCI stack while dispatches hang, because the kubelet's
 probes of HotROD are `frontend` spans too. The smoke check is a routine check of
@@ -167,12 +168,12 @@ tooling binds the same script to a change with `--since`
 Retries and alerts:
 
 - Each stack check runs up to three times, 20 seconds apart, and each attempt is
-  killed after 150 seconds on the OCI stack and 255 on the OTel stack, whose run
-  makes four requests more and whose Dashboards page read is redirected three
+  killed after 150 seconds on the OCI stack and 270 on the OTel stack, whose run
+  makes five requests more and whose Dashboards page read is redirected three
   times through the anonymous sign-in. The step fails only when all three
-  attempts fail, so one slow probe does not fail a run. The job limit is 27
-  minutes, above the worst case of about 25 minutes, of which the checks take
-  about 21.6 and the alert decision and the Slack post up to 90 seconds each. The retry lives in the workflow, not in `stack_health.py`.
+  attempts fail, so one slow probe does not fail a run. The job limit is 28
+  minutes, above the worst case of about 26 minutes, of which the checks take
+  about 22.3 and the alert decision and the Slack post up to 90 seconds each. The retry lives in the workflow, not in `stack_health.py`.
 - A final step runs `scripts/demo/smoke_alert.py` with this run's result, the
   event and the conclusions of the last 10 completed scheduled runs. A failure
   posts to Slack through `SLACK_WEBHOOK_URL` only when the previous scheduled

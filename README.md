@@ -87,7 +87,7 @@ flowchart LR
     ingress -- "jaeger.demo.jaegertracing.io" --> otel_jaeger
     ingress -- "hotrod.demo.jaegertracing.io" --> otel_hotrod
     ingress -- "opensearch.demo.jaegertracing.io" --> dashboards
-    ingress -. "opensearch.demo.jaegertracing.io/api/ui_metric<br/>and /w/#42;/api/ui_metric" .-> refused
+    ingress -. "opensearch.demo.jaegertracing.io/api/ui_metric,<br/>/w/#42;/api/ui_metric and backslash paths" .-> refused
     ingress -- "shop.demo.jaegertracing.io" --> shop
 ```
 

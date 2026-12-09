@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import unquote_to_bytes
+from urllib.parse import unquote_to_bytes, urlsplit
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +16,7 @@ from unittest.mock import patch
 import yaml
 
 import companion_ownership as ownership
+import stack_health
 from companion_values import CHECKSUM, GENERATORS, MANIFESTS, ROOT, script_checksum, source_values
 
 
@@ -277,7 +278,7 @@ class CompanionTest(unittest.TestCase):
             with self.subTest(record=foreign), self.assertRaisesRegex(ValueError, "Unexpected recorded"):
                 release(recorded[:2] + foreign)
 
-    def test_the_rendered_refusal_ingress_denies_every_client_both_route_forms(self):
+    def test_the_rendered_refusal_ingress_denies_every_client_every_route_form_and_backslash_paths(self):
         # #220: losing the deny list, the regex switch or a path would reopen the usage-counter
         # route, and the probes in stack_health.py would only notice after a deployment.
         result = self.render("opensearch", source_values()["companions"]["opensearch"])
@@ -290,7 +291,8 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual("nginx", refusal["spec"]["ingressClassName"])
         rule, = refusal["spec"]["rules"]
         self.assertEqual(served["spec"]["rules"][0]["host"], rule["host"])
-        self.assertEqual([("/(?s:.*/)?api/ui_metric", "ImplementationSpecific")],
+        self.assertEqual([("/(?s:.*/)?api/ui_metric", "ImplementationSpecific"),
+                          ("/(?s:.*)\\x5c", "ImplementationSpecific")],
                          [(path["path"], path["pathType"]) for path in rule["http"]["paths"]])
         self.assertEqual(served["spec"]["tls"], refusal["spec"]["tls"])
         # The certificate is requested by the served Ingress only; this one has no issuer annotation.
@@ -318,9 +320,23 @@ class CompanionTest(unittest.TestCase):
                      # Copilot a third time on #256: nginx decodes %0A to a line feed, which "." skips
                      # unless the regular expression is in single-line mode, the scoped (?s:...).
                      "/w/observability%0Ax/api/ui_metric/report", "/w/observability%0ax/api/ui_metric/report",
-                     "/w/observability%0Dx/api/ui_metric/report", "/w/observability%09x/api/ui_metric/report"):
+                     "/w/observability%0Dx/api/ui_metric/report", "/w/observability%09x/api/ui_metric/report",
+                     # Copilot a fourth time on #256: Dashboards' workspace hook parses the URL as a WHATWG
+                     # URL, which turns a backslash into a slash and then resolves dot segments; nginx keeps
+                     # it as an ordinary character. Every path with a backslash, raw or encoded, is refused,
+                     # the dot-segment forms included, which no route-shaped expression could follow.
+                     "/w/x\\api\\ui_metric/report", "/api\\ui_metric/report", "/api/ui_metric\\report",
+                     "/w/observability/api/x\\..\\ui_metric/report", "/api/x\\..\\ui_metric/report",
+                     "/w/observability\\..\\api/ui_metric/report", "/w/x/api%5Cui_metric/report",
+                     "/w/x/api%5cui_metric/report", "/app/home\\x"):
             with self.subTest(path=path):
                 self.assertTrue(ingress_refuses(rule, path))
+        # The smoke check's probes cover both paths: the first two the route, the third only the
+        # refusal of every backslash path, so losing that path fails the live check too.
+        route, backslash = ({"http": {"paths": [path]}} for path in rule["http"]["paths"])
+        probes = [urlsplit(probe).path for probe in stack_health.USAGE_PROBES]
+        self.assertEqual([True, True, False], [ingress_refuses(route, probe) for probe in probes])
+        self.assertTrue(ingress_refuses(backslash, probes[2]))
         for path in ("/", "/app/home", "/w/observability/app/explore", "/api/status",
                      "/w/observability/api/saved_objects/x", "/api/saved_objects/index-pattern/x"):
             with self.subTest(path=path):

@@ -37,7 +37,7 @@ def trace(service, at, kind=None, *more):
 
 DISPATCHED = b'{"Driver":"T727756C","ETA":120000000000}'
 # The requests of one run of each stack. smoke_workflow_test.py budgets the smoke check by them.
-REQUESTS_PER_RUN = {"oci": 9, "otel": 13}
+REQUESTS_PER_RUN = {"oci": 9, "otel": 14}
 
 
 REFUSAL = ("no permissions for [indices:data/write/index] and User [name=opendistro_security_anonymous, "
@@ -423,11 +423,12 @@ class StackHealthTests(unittest.TestCase):
         self.assertTrue(stack_health.WRITE_PROBE.startswith(stack_health.DASHBOARDS + "/api/saved_objects/"))
         self.assertIn(stack_health.DASHBOARDS + "/", stack_health.PAGES["otel"])
 
-    def test_the_ingress_must_refuse_the_usage_counter_route_with_and_without_a_workspace(self):
+    def test_the_ingress_must_refuse_the_usage_counter_route_in_every_probed_form(self):
         now = datetime.now(timezone.utc)
         healthy = public_stack("otel", [(now - timedelta(seconds=20), SERVER)],
                                lambda name, query: json.dumps(metric(now - timedelta(minutes=2), 1)).encode())
-        self.assertEqual(("/api/ui_metric/report", "/w/observability/api/ui_metric/report"),
+        self.assertEqual(("/api/ui_metric/report", "/w/observability/api/ui_metric/report",
+                          "/w/observability/api/x\\..\\ui_metric/report"),
                          tuple(urlsplit(probe).path for probe in stack_health.USAGE_PROBES))
         for probe in stack_health.USAGE_PROBES:
             self.assertEqual(stack_health.DASHBOARDS, probe[:len(stack_health.DASHBOARDS)])

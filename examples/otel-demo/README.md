@@ -343,8 +343,9 @@ usage counters with the server's own identity, and no Dashboards setting removes
 the route. The second Ingress in
 [ingress/ingress-opensearch.yaml](ingress/ingress-opensearch.yaml),
 `opensearch-demo-refused-routes`, refuses it with 403 before it reaches
-Dashboards, with and without a `/w/<id>/` workspace prefix
-([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+Dashboards, with and without a `/w/<id>/` workspace prefix, and also every
+path that holds a backslash, which Dashboards' workspace handling turns into a
+slash ([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 
 ### OpenSearch disk alerts
 

@@ -24,6 +24,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ## 2026-12-09
 
+### Changed
+
+- `docs/MIGRATION.md` records the production rollout of the refusal of the
+  OpenSearch Dashboards usage-counter route, including the form that still
+  reaches it
+  ([#260](https://github.com/jaegertracing/jaeger-demo/pull/260),
+  refs [#220](https://github.com/jaegertracing/jaeger-demo/issues/220),
+  [#259](https://github.com/jaegertracing/jaeger-demo/issues/259)).
+
 ### Security
 
 - A new Ingress, `opensearch/opensearch-demo-refused-routes`, refuses the

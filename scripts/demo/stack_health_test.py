@@ -37,7 +37,7 @@ def trace(service, at, kind=None, *more):
 
 DISPATCHED = b'{"Driver":"T727756C","ETA":120000000000}'
 # The requests of one run of each stack. smoke_workflow_test.py budgets the smoke check by them.
-REQUESTS_PER_RUN = {"oci": 9, "otel": 14}
+REQUESTS_PER_RUN = {"oci": 9, "otel": 15}
 
 
 REFUSAL = ("no permissions for [indices:data/write/index] and User [name=opendistro_security_anonymous, "
@@ -60,6 +60,14 @@ def ingress_refused(url, code=403, body=INGRESS_PAGE):
     return urllib.error.HTTPError(url, code, "Forbidden", None, io.BytesIO(body))
 
 
+NOT_FOUND = b'{"statusCode":404,"error":"Not Found","message":"Not Found"}'
+
+
+def unrouted(url, code=404, body=NOT_FOUND):
+    """What Dashboards answers for a path that no route takes."""
+    return urllib.error.HTTPError(url, code, "Not Found", None, io.BytesIO(body))
+
+
 class Unreadable(urllib.error.HTTPError):
     """A 403 whose body times out while it is read."""
     def __init__(self, url):
@@ -76,13 +84,16 @@ def public_stack(stack, spans, metrics, functional=DISPATCHED):
     tracking = json.loads((stack_health.ROOT / "examples/shared/ui-config.json").read_text())
     ui = ("Jaeger UI; const JAEGER_CONFIG = " + json.dumps(tracking) + ";").encode()
 
-    def read(url, post=None):
+    def read(url, post=None, host=None):
         parts = urlsplit(url)
         if url == stack_health.WRITE_PROBE and post == stack_health.WRITE_PROBE_BODY:
             raise refused_write()
         if url in stack_health.USAGE_PROBES and post == stack_health.USAGE_PROBE_BODY:
             raise ingress_refused(url)
-        assert post is None, url
+        if (url, post, host) == (stack_health.DETOUR_PROBE, stack_health.USAGE_PROBE_BODY,
+                                 stack_health.DETOUR_PROBE_HOST):
+            raise unrouted(url)
+        assert post is None and host is None, url
         if url == base + ("/" if stack == "oci" else "/search"):
             return ui
         if url in stack_health.PAGES[stack]:
@@ -188,7 +199,7 @@ class StackHealthTests(unittest.TestCase):
             tracking = (stack_health.ROOT / "examples/shared/ui-config.json").read_text()
             ui = ("Jaeger UI; const JAEGER_CONFIG = " + json.dumps(json.loads(tracking)) + ";").encode()
             seen = []
-            def read(url, post=None):
+            def read(url, post=None, host=None):
                 seen.append(url)
                 path = urlsplit(url).path
                 if url == stack_health.WRITE_PROBE:
@@ -202,6 +213,12 @@ class StackHealthTests(unittest.TestCase):
                     self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
                     self.assertIn(stack_health.WRITE_PROBE, seen[:-1])
                     raise ingress_refused(url)
+                if url == stack_health.DETOUR_PROBE:
+                    self.assertEqual("otel", stack)
+                    self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
+                    self.assertEqual(stack_health.DETOUR_PROBE_HOST, host)
+                    self.assertTrue(set(stack_health.USAGE_PROBES) <= set(seen[:-1]))
+                    raise unrouted(url)
                 self.assertIsNone(post)
                 if url == base + ("/" if stack == "oci" else "/search"):
                     return ui
@@ -392,9 +409,9 @@ class StackHealthTests(unittest.TestCase):
         self.assertTrue(stack_health.check("otel", healthy)["uiTrackingMatched"])
 
         def answering(outcome):
-            def read(url, post=None):
+            def read(url, post=None, host=None):
                 if url != stack_health.WRITE_PROBE:
-                    return healthy(url, post)
+                    return healthy(url, post, host)
                 self.assertEqual(stack_health.WRITE_PROBE_BODY, post)
                 if isinstance(outcome, Exception):
                     raise outcome
@@ -436,9 +453,9 @@ class StackHealthTests(unittest.TestCase):
         self.assertEqual({}, json.loads(stack_health.USAGE_PROBE_BODY))
 
         def answering(target, outcome):
-            def read(url, post=None):
+            def read(url, post=None, host=None):
                 if url != target:
-                    return healthy(url, post)
+                    return healthy(url, post, host)
                 self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
                 if isinstance(outcome, Exception):
                     raise outcome
@@ -473,6 +490,49 @@ class StackHealthTests(unittest.TestCase):
                 self.assertTrue(stack_health.check("otel", answering(target, ingress_refused(target)))
                                 ["uiTrackingMatched"])
 
+    def test_dashboards_must_answer_404_for_a_path_whose_route_segment_nginx_removed(self):
+        # #259: nginx matches /api/report, so only the path and the Host header that
+        # opensearch-demo-ingress forwards decide whether Dashboards routes the post to the
+        # usage-counter route.
+        now = datetime.now(timezone.utc)
+        healthy = public_stack("otel", [(now - timedelta(seconds=20), SERVER)],
+                               lambda name, query: json.dumps(metric(now - timedelta(minutes=2), 1)).encode())
+        probe = stack_health.DETOUR_PROBE
+        self.assertEqual(stack_health.DASHBOARDS + "/api/ui_metric//../report", probe)
+        # A Host whose port is followed by the workspace form of the route, which Dashboards' WHATWG
+        # URL parser reads as the path when the ingress forwards the client's Host.
+        self.assertEqual("opensearch.demo.jaegertracing.io:\\w\\observability\\api\\ui_metric\\report?",
+                         stack_health.DETOUR_PROBE_HOST)
+        self.assertNotIn(probe, stack_health.USAGE_PROBES)
+
+        def answering(outcome):
+            def read(url, post=None, host=None):
+                if url != probe:
+                    return healthy(url, post, host)
+                self.assertEqual(stack_health.USAGE_PROBE_BODY, post)
+                self.assertEqual(stack_health.DETOUR_PROBE_HOST, host)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            return read
+
+        # The route took it (accepted), or the 404 is not Dashboards' own for the probe's URL: the
+        # ingress's default backend, another host, plain http, a redirect, a different JSON body.
+        for label, outcome in (("accepted", b'{"status":"ok"}'),
+                               ("no session", unrouted(probe, 401, b'{"statusCode":401}')),
+                               ("ingress 403", ingress_refused(probe)),
+                               ("error", unrouted(probe, 500, b'{"statusCode":500}')),
+                               ("default backend", unrouted(probe, body=b"<html><center>nginx</center></html>")),
+                               ("another host", unrouted("https://login.example.org/denied")),
+                               ("plain http", unrouted(probe.replace("https:", "http:"))),
+                               ("redirected", unrouted(stack_health.DASHBOARDS + "/app/login")),
+                               ("other JSON", unrouted(probe, body=b'{"statusCode":404}')),
+                               ("a list", unrouted(probe, body=b"[]")),
+                               ("empty", unrouted(probe, body=b""))):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, re.escape("did not answer 404 for /api/ui_metric//../report")):
+                stack_health.check("otel", answering(outcome))
+        self.assertTrue(stack_health.check("otel", answering(unrouted(probe)))["uiTrackingMatched"])
+
     def test_reads_keep_the_session_cookie_and_a_write_carries_the_dashboards_headers(self):
         sent = []
 
@@ -496,7 +556,13 @@ class StackHealthTests(unittest.TestCase):
             stack_health.fetch(stack_health.WRITE_PROBE, post=stack_health.WRITE_PROBE_BODY)
             Answer.url = stack_health.DASHBOARDS + "/"
             stack_health.fetch(stack_health.DASHBOARDS + "/")
-        (method, url, data, headers, timeout), plain = sent
+            Answer.url = stack_health.DETOUR_PROBE
+            stack_health.fetch(stack_health.DETOUR_PROBE, post=stack_health.USAGE_PROBE_BODY,
+                               host=stack_health.DETOUR_PROBE_HOST)
+        (method, url, data, headers, timeout), plain, detour = sent
+        # The detour probe replaces the Host header, which urllib otherwise derives from the URL.
+        self.assertEqual(stack_health.DETOUR_PROBE_HOST, detour[3]["Host"])
+        self.assertNotIn("Host", headers)
         self.assertEqual(("POST", stack_health.WRITE_PROBE, stack_health.WRITE_PROBE_BODY, 15), (method, url, data, timeout))
         self.assertEqual("true", headers["Osd-xsrf"])
         self.assertEqual("application/json", headers["Content-type"])
@@ -583,10 +649,10 @@ class StackHealthTests(unittest.TestCase):
         def newest_first(orders):
             inner = public_stack("otel", orders, metrics)
 
-            def read(url, post=None):
+            def read(url, post=None, host=None):
                 parts = urlsplit(url)
                 if not parts.path.endswith("/api/v3/traces"):
-                    return inner(url, post)
+                    return inner(url, post, host)
                 depth = int(parse_qs(parts.query)["query.search_depth"][0])
                 depths.append(depth)
                 # One trace per order, the newest first, cut at the requested depth.

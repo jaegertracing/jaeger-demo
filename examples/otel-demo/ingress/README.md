@@ -8,7 +8,10 @@ This directory contains the HTTPS ingress configurations for exposing the observ
 
 - **`clusterissuer-letsencrypt-prod.yaml`** - Let's Encrypt certificate issuer (already deployed)
 - **`ingress-jaeger.yaml`** - Exposes Jaeger UI and HotROD demo
-- **`ingress-opensearch.yaml`** - Exposes OpenSearch Dashboards, and refuses its
+- **`ingress-opensearch.yaml`** - Exposes OpenSearch Dashboards, forwarding the
+  path nginx matched rather than the original request URI, and its own host as
+  the `Host` header
+  ([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)), and refuses its
   usage-counter route (`/api/ui_metric`, also under a `/w/<id>/` workspace
   prefix, and every path with a backslash) with 403 through a second Ingress, `opensearch-demo-refused-routes`
 - **`ingress-otel-demo.yaml`** - Exposes OTel Demo Shop (frontend-proxy)

@@ -158,7 +158,12 @@ requires OpenSearch to refuse a saved-object write from that session with 403
 then posts to the Dashboards usage-counter route, with and without a workspace
 prefix and once through a path with backslashes, and requires the ingress's own
 403 page for each
-([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). The spans and metrics
+([#220](https://github.com/jaegertracing/jaeger-demo/issues/220)). A last post
+to `/api/ui_metric//../report`, which nginx matches as `/api/report`, with a
+`Host` header that carries the route after its port, must get Dashboards' own
+404. That shows that the ingress forwards the path it matched and its own host;
+without either, the post reaches the route
+([#259](https://github.com/jaegertracing/jaeger-demo/issues/259)). The spans and metrics
 alone would pass on the OCI stack while dispatches hang, because the kubelet's
 probes of HotROD are `frontend` spans too. The smoke check is a routine check of
 current traffic. The deployment
@@ -168,12 +173,12 @@ tooling binds the same script to a change with `--since`
 Retries and alerts:
 
 - Each stack check runs up to three times, 20 seconds apart, and each attempt is
-  killed after 150 seconds on the OCI stack and 270 on the OTel stack, whose run
-  makes five requests more and whose Dashboards page read is redirected three
+  killed after 150 seconds on the OCI stack and 285 on the OTel stack, whose run
+  makes six requests more and whose Dashboards page read is redirected three
   times through the anonymous sign-in. The step fails only when all three
   attempts fail, so one slow probe does not fail a run. The job limit is 28
-  minutes, above the worst case of about 26 minutes, of which the checks take
-  about 22.3 and the alert decision and the Slack post up to 90 seconds each. The retry lives in the workflow, not in `stack_health.py`.
+  minutes, above the worst case of about 26.6 minutes, of which the checks take
+  about 23.1 and the alert decision and the Slack post up to 90 seconds each. The retry lives in the workflow, not in `stack_health.py`.
 - A final step runs `scripts/demo/smoke_alert.py` with this run's result, the
   event and the conclusions of the last 10 completed scheduled runs. A failure
   posts to Slack through `SLACK_WEBHOOK_URL` only when the previous scheduled

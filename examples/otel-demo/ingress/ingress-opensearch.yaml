@@ -1,6 +1,23 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
+# Serves OpenSearch Dashboards. ingress-nginx matches locations against its
+# normalized path (decoded once, dot segments resolved, slashes merged), but
+# without a rewrite it forwards the original request URI, which Dashboards
+# normalizes differently: Hapi lets ".." remove the empty segment of "//",
+# and the workspace hook's WHATWG parser turns a backslash into a slash first.
+# So /api/ui_metric//../report reached the usage-counter route while nginx saw
+# /api/report (#259). rewrite-target /$1 forwards the normalized path instead
+# (re-escaped by nginx), so Dashboards routes on the path the refusal Ingress
+# below checks, minus at most a /w/<id> prefix. The query string is kept.
+# rewrite-target needs a regular-expression path, and ingress-nginx sorts this
+# 10-character path after both longer refusal paths. (?s:...) lets "." match a
+# decoded line feed (%0A), as in the refusal paths.
+# upstream-vhost sends this host as the Host header instead of the client's.
+# Dashboards builds the URL its workspace hook reads from the Host header, and
+# nginx accepts a backslash after the port, so a Host of
+# opensearch.demo.jaegertracing.io:\w\observability\api\ui_metric\report?
+# made any path reach the usage-counter route (#259).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -8,14 +25,17 @@ metadata:
   namespace: opensearch
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$1
+    nginx.ingress.kubernetes.io/upstream-vhost: opensearch.demo.jaegertracing.io
 spec:
   ingressClassName: nginx
   rules:
     - host: opensearch.demo.jaegertracing.io
       http:
         paths:
-          - path: /
-            pathType: Prefix
+          - path: /((?s:.*))
+            pathType: ImplementationSpecific
             backend:
               service:
                 name: opensearch-dashboards
@@ -35,8 +55,7 @@ spec:
 #   that sends its own X-Forwarded-For.
 # - use-regex is needed for the workspace form, because Dashboards accepts any
 #   workspace ID in /w/<id>/. ingress-nginx then matches every path of this
-#   host as a case-insensitive regular expression, the "/" path of the Ingress
-#   above included, which still matches every request. The controller matches
+#   host as a case-insensitive regular expression. The controller matches
 #   the normalized path (decoded, dot segments resolved, slashes merged). An
 #   encoded slash (%2F) in the workspace ID becomes a real slash before
 #   matching, and in /w/..%2Fx/... the decoded ".." removes the /w segment, so
@@ -55,10 +74,11 @@ spec:
 #   route. No regular expression over nginx's path can follow the second step,
 #   and Dashboards puts no backslash in its own paths. It is written \x5c
 #   because nginx's configuration parser would consume a doubled backslash (#256).
-# - Known gap (#259): when a dot segment removes a segment that holds a
-#   backslash, as in /w/observability/api\ui_metric/../ui_metric/report, nginx
-#   removes the whole segment before it matches, while Dashboards removes only
-#   the part after the backslash, so the request still reaches the route.
+# - Forms whose route segment nginx removes before matching, such as
+#   /api/ui_metric//../report or /w/observability/api\ui_metric/../ui_metric/report,
+#   are not refused here: the Ingress above forwards nginx's normalized path,
+#   so they reach Dashboards as /api/report or /ui_metric/report, which are not
+#   routes (#259).
 # - No cert-manager annotation: the Ingress above requests the certificate
 #   this one shares.
 apiVersion: networking.k8s.io/v1

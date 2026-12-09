@@ -33,6 +33,14 @@ WRITE_PROBE_BODY = b'{"attributes":{"title":"jaeger-demo-read-only-probe"}}'
 # probe that reaches an open route stores nothing.
 USAGE_PROBES = (DASHBOARDS + "/api/ui_metric/report", DASHBOARDS + "/w/observability/api/ui_metric/report",
                 DASHBOARDS + "/w/observability/api/x\\..\\ui_metric/report")
+# nginx merges the "//" before it resolves "..", so it matches /api/report, which the ingress does
+# not refuse; Dashboards, given the original path, let ".." remove the empty segment and routed it
+# to the usage-counter route. The probe's Host header carries that route too: Dashboards builds the
+# URL its workspace hook reads from the Host header, which nginx forwarded as the client sent it
+# (#259). opensearch-demo-ingress forwards nginx's path and its own host instead, so Dashboards
+# must answer with its own 404 for /api/report; losing either brings back 200.
+DETOUR_PROBE = DASHBOARDS + "/api/ui_metric//../report"
+DETOUR_PROBE_HOST = urllib.parse.urlsplit(DASHBOARDS).netloc + ":\\w\\observability\\api\\ui_metric\\report?"
 USAGE_PROBE_BODY = b"{}"
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 STACKS = {
@@ -120,11 +128,30 @@ def ingress_refusal(error, probe):
             and b"<center>nginx</center>" in body)
 
 
-def fetch(url, *, timeout=15, post=None):
-    """The body of a 200 answer from the same host. With post, send that JSON body as a Dashboards write."""
+def dashboards_not_found(error, probe):
+    """Whether Dashboards itself answered the probe with its JSON 404, so no route took it.
+
+    As for ingress_refusal, the answer must be for the probe's own URL. A 200 means a route
+    accepted the post, and a 404 from anything but Dashboards, such as the ingress's default
+    backend, says nothing about which path Dashboards was given.
+    """
+    if error.code != 404 or error.url != probe:
+        return False
+    try:
+        answer = json.loads(error.read(65536))
+    except (AttributeError, OSError, ValueError):
+        return False
+    return answer == {"statusCode": 404, "error": "Not Found", "message": "Not Found"}
+
+
+def fetch(url, *, timeout=15, post=None, host=None):
+    """The body of a 200 answer from the same host. With post, send that JSON body as a Dashboards
+    write; with host, send that Host header instead of the URL's."""
     headers = {"User-Agent": "Jaeger-demo-release-verification"}
     if post is not None:
         headers.update({"Content-Type": "application/json", "osd-xsrf": "true"})
+    if host is not None:
+        headers["Host"] = host
     req = urllib.request.Request(url, data=post, headers=headers)
     with OPENER.open(req, timeout=timeout) as conn:
         source, target = urllib.parse.urlsplit(url), urllib.parse.urlsplit(conn.url)
@@ -253,6 +280,13 @@ def check(stack, read=fetch, *, tracking=None, since=None):
                 refused = ingress_refusal(error, probe)
             if not refused:
                 raise ValueError(f"The ingress did not refuse {urllib.parse.urlsplit(probe).path}")
+        unrouted = False
+        try:
+            read(DETOUR_PROBE, post=USAGE_PROBE_BODY, host=DETOUR_PROBE_HOST)
+        except urllib.error.HTTPError as error:
+            unrouted = dashboards_not_found(error, DETOUR_PROBE)
+        if not unrouted:
+            raise ValueError(f"Dashboards did not answer 404 for {urllib.parse.urlsplit(DETOUR_PROBE).path}")
     catalog = json.loads(read(base + "/api/v3/services"))
     services = catalog.get("services", [])
     if "error" in catalog or not isinstance(services, list) or not all(isinstance(s, str) for s in services):

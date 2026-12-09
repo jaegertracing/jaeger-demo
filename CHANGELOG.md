@@ -38,6 +38,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   and ticks neither
   ([#262](https://github.com/jaegertracing/jaeger-demo/pull/262),
   refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
+- `docs/MIGRATION.md` records the maintainer's acceptance of phase 8, the
+  post-adoption refactors, and ticks its two exit criteria on his instruction.
+  Phase 9, core removal, may now start
+  ([#264](https://github.com/jaegertracing/jaeger-demo/pull/264),
+  refs [#2](https://github.com/jaegertracing/jaeger-demo/issues/2)).
 
 ### Fixed
 

@@ -832,8 +832,25 @@ testPinnedChartRendersReviewedApplicationShape() {
     list && /^ +- / { sub(/^ +- /, ""); printf "%s ", $0; next }
     list { exit }
   ')
-  assertEquals "the trace pipeline should drop raw personal data before batching" \
-    "memory_limiter k8s_attributes resource transform/drop_raw_pii batch " "$pipeline"
+  assertEquals "the trace pipeline should drop raw personal data before export" \
+    "memory_limiter k8s_attributes resource transform/drop_raw_pii " "$pipeline"
+  # The Jaeger exporter's queue batches spans instead of the deprecated batch
+  # processor (jaegertracing/jaeger#10155), and the chart's component renaming
+  # keeps that queue on the exporter.
+  assertNotContains "the deprecated batch processor should not be declared" "$rendered" "      batch: {}"
+  assertContains "the Jaeger exporter should batch in its sending queue" "$rendered" "    exporters:
+      otlp_grpc/jaeger:
+        endpoint: jaeger-collector.jaeger.svc.cluster.local:4317
+        sending_queue:
+          batch:
+            enabled: true
+            flush_timeout: 200ms
+            max_size: 0
+            min_size: 8192
+            sizer: items
+        tls:
+          insecure: true
+    extensions:"
   for attribute in user.email demo.payment.card_number demo.payment.card_cvv; do
     count=$(printf '%s\n' "$rendered" | grep -c -F "delete_key(attributes, \"$attribute\")" || true)
     assertEquals "the collector should delete $attribute from spans" 1 "$count"

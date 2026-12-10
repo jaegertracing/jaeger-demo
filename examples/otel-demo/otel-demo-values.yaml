@@ -274,12 +274,20 @@ opentelemetry-collector:
               - delete_key(attributes, "user.email")
               - delete_key(attributes, "demo.payment.card_number")
               - delete_key(attributes, "demo.payment.card_cvv")
-      batch: {}
     exporters:
       otlp/jaeger:
         endpoint: jaeger-collector.jaeger.svc.cluster.local:4317
         tls:
           insecure: true
+        # Exporter batching replaces the deprecated batch processor
+        # (jaegertracing/jaeger#10155); the queue keeps its defaults.
+        sending_queue:
+          batch:
+            enabled: true
+            sizer: items
+            min_size: 8192
+            max_size: 0
+            flush_timeout: 200ms
     service:
       extensions: [health_check]
       telemetry:
@@ -293,5 +301,5 @@ opentelemetry-collector:
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [memory_limiter, k8sattributes, resource, transform/drop_raw_pii, batch]
+          processors: [memory_limiter, k8sattributes, resource, transform/drop_raw_pii]
           exporters: [otlp/jaeger]

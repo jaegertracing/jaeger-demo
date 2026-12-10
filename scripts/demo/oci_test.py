@@ -31,7 +31,7 @@ def fixture_sha(body):
 class OciScopeTests(unittest.TestCase):
     def execute(self, scope, status="deployed", repo_failure="", status_error="", uninstall_error="",
                 reviewed_handover=False, preflight_status="deployed", event="workflow_dispatch", mode="upgrade",
-                smoke="false", chart_body="", dependency_body="", pull_failure=""):
+                smoke="false", chart_body="", dependency_body="", pull_failure="", tag="", image_env=None):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self.last_root = root.resolve()
@@ -122,7 +122,8 @@ elif command == "curl":
                 env.update(EXPECTED_CONFIG_SHA="a" * 40, GITHUB_SHA="a" * 40,
                            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
                            JAEGER_DEMO_JAEGER_IMAGE_TAG="b" * 40, JAEGER_DEMO_HOTROD_IMAGE_TAG="c" * 40)
-            result = subprocess.run(["bash", str(directory / "deploy-all.sh"), mode],
+            env.update(image_env or {})
+            result = subprocess.run(["bash", str(directory / "deploy-all.sh"), mode, *([tag] if tag else [])],
                                     env=env, text=True, capture_output=True)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result, calls
@@ -311,10 +312,11 @@ elif command == "curl":
                   "--set", "storage.type=memory"]
         configs = ["--set-file", "userconfig=./config.yaml", "--set-file", "uiconfig=../shared/ui-config.json",
                    "-f", "./jaeger-values.yaml"]
-        hosted = common + ["--set", "allInOne.image.repository=jaegertracing/jaeger",
+        hosted = common + ["--set", "allInOne.image.repository=jaegertracing/jaeger-snapshot",
                            "--set", "allInOne.image.pullPolicy=IfNotPresent",
                            "--set", "hotrod.image.repository=jaegertracing/example-hotrod",
-                           "--set", "hotrod.image.pullPolicy=IfNotPresent"] + configs
+                           "--set", "hotrod.image.pullPolicy=IfNotPresent",
+                           "--set", "allInOne.image.tag=latest"] + configs
         local = common + ["--set", "hotrod.enabled=true", "--set", "global.imageRegistry=",
                           "--set", "allInOne.image.repository=localhost:5000/jaegertracing/jaeger",
                           "--set", "allInOne.image.tag=latest", "--set", "allInOne.image.pullPolicy=Never",
@@ -346,6 +348,34 @@ elif command == "curl":
                 first = calls.index(self.mutations(calls)[0])
                 self.assertLess(calls.index(pull), first)
                 self.assertLess(next(i for i, c in enumerate(calls) if c[:3] == ["helm", "dependency", "build"]), first)
+
+    def test_standalone_jaeger_image_defaults_to_the_core_main_snapshot(self):
+        # No Jaeger release accepts config.yaml's queue_batch processor yet: the chart
+        # default (2.0.0-rc2) and "latest" (2.23.0) both reject it (#278).
+        def image_args(**kwargs):
+            result, calls = self.execute("jaeger", **kwargs)
+            self.assertEqual(0, result.returncode, result.stderr)
+            upgrade = next(call for call in calls if call[:2] == ["helm", "upgrade"])
+            return {arg for arg in upgrade if arg.startswith(("allInOne.image.", "hotrod.image."))}
+
+        snapshot = {"allInOne.image.repository=jaegertracing/jaeger-snapshot", "allInOne.image.pullPolicy=IfNotPresent",
+                    "hotrod.image.repository=jaegertracing/example-hotrod", "hotrod.image.pullPolicy=IfNotPresent"}
+        # Without a tag HotROD keeps the release jaeger-values.yaml pins.
+        self.assertEqual(snapshot | {"allInOne.image.tag=latest"}, image_args())
+        # The tag argument and JAEGER_DEMO_IMAGE_TAG name a Jaeger snapshot only.
+        self.assertEqual(snapshot | {"allInOne.image.tag=" + "d" * 40}, image_args(tag="d" * 40))
+        self.assertEqual(snapshot | {"allInOne.image.tag=" + "d" * 40},
+                         image_args(image_env={"JAEGER_DEMO_IMAGE_TAG": "d" * 40}))
+        # A release image and a HotROD tag can still be chosen explicitly.
+        release = image_args(image_env={"JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY": "jaegertracing/jaeger",
+                                        "JAEGER_DEMO_HOTROD_IMAGE_TAG": "2.23.0"}, tag="2.24.0")
+        self.assertIn("allInOne.image.repository=jaegertracing/jaeger", release)
+        self.assertIn("allInOne.image.tag=2.24.0", release)
+        self.assertIn("hotrod.image.tag=2.23.0", release)
+        # The deploy workflow selects the snapshot repositories and tags itself.
+        workflow = (deploy.ROOT / ".github/workflows/ci-deploy-demo.yml").read_text()
+        self.assertIn("JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY: jaegertracing/jaeger-snapshot", workflow)
+        self.assertIn("JAEGER_DEMO_HOTROD_IMAGE_REPOSITORY: jaegertracing/example-hotrod-snapshot", workflow)
 
     def test_no_release_command_references_a_remote_chart(self):
         for mode in ("upgrade", "clean", "local"):

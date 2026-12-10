@@ -20,10 +20,17 @@ deploy_jaeger() { [[ "$DEPLOY_SCOPE" == "jaeger" || "$DEPLOY_SCOPE" == "all" ]];
 deploy_monitoring() { [[ "$DEPLOY_SCOPE" == "monitoring" || "$DEPLOY_SCOPE" == "all" ]]; }
 IMAGE_TAG="${2:-${JAEGER_DEMO_IMAGE_TAG:-}}"
 LOCAL_IMAGE_TAG="${2:-${JAEGER_DEMO_IMAGE_TAG:-latest}}"
-JAEGER_IMAGE_REPOSITORY="${JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY:-jaegertracing/jaeger}"
+# config.yaml batches in the queue_batch processor (jaegertracing/jaeger#10145),
+# which no Jaeger release has yet: the chart default (2.0.0-rc2) and "latest"
+# (2.23.0) both reject it. Without a tag, Jaeger is the newest core main snapshot,
+# which the hosted demo runs too. The image tag argument names a Jaeger snapshot
+# only; HotROD reads no Jaeger configuration and keeps the release that
+# jaeger-values.yaml pins unless JAEGER_DEMO_HOTROD_IMAGE_TAG names another. The
+# deploy workflow sets both repositories and both tags itself.
+JAEGER_IMAGE_REPOSITORY="${JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY:-jaegertracing/jaeger-snapshot}"
 HOTROD_IMAGE_REPOSITORY="${JAEGER_DEMO_HOTROD_IMAGE_REPOSITORY:-jaegertracing/example-hotrod}"
-JAEGER_IMAGE_TAG="${JAEGER_DEMO_JAEGER_IMAGE_TAG:-$IMAGE_TAG}"
-HOTROD_IMAGE_TAG="${JAEGER_DEMO_HOTROD_IMAGE_TAG:-$IMAGE_TAG}"
+JAEGER_IMAGE_TAG="${JAEGER_DEMO_JAEGER_IMAGE_TAG:-${IMAGE_TAG:-latest}}"
+HOTROD_IMAGE_TAG="${JAEGER_DEMO_HOTROD_IMAGE_TAG:-}"
 IMAGE_PULL_POLICY="${JAEGER_DEMO_IMAGE_PULL_POLICY:-IfNotPresent}"
 PUBLIC_BASE_URL="${JAEGER_DEMO_PUBLIC_BASE_URL:-https://demo.jaegertracing.io}"
 RUN_PUBLIC_SMOKE_TESTS="${RUN_PUBLIC_SMOKE_TESTS:-false}"
@@ -106,13 +113,16 @@ case "$MODE" in
     echo "❌ Error: Invalid mode '$MODE'"
     echo "Usage: $0 [upgrade|clean|local] [image-tag]"
     echo ""
+    echo "In upgrade and clean modes the image tag names a jaegertracing/jaeger-snapshot tag"
+    echo "(default latest); JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY selects another repository."
+    echo ""
     echo "Modes:"
     echo "  upgrade  - Upgrade existing deployment or install if not present (default)"
     echo "  clean    - Clean install (removes existing deployment first)"
     echo "  local    - Deploy using local registry images (localhost:5000)"
     echo ""
     echo "Examples:"
-    echo "  $0                    # Upgrade mode with latest tag"
+    echo "  $0                    # Upgrade mode with the latest Jaeger snapshot"
     echo "  $0 clean              # Clean install"
     echo "  $0 local <image_tag>       # Local mode with specific image tag"
     exit 1

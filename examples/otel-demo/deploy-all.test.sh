@@ -185,6 +185,7 @@ expected_jaeger_helm_args() {
 # Release 2.23.0, which "latest" names, rejects the storage exporter queue batch in
 # jaeger-config.yaml, so a standalone run defaults to the core main snapshot. The
 # deploy workflow sets the snapshot repository itself.
+# shellcheck disable=SC2016 # the inner shell expands the variables after sourcing
 testStandaloneJaegerImageDefaultsToTheCoreMainSnapshot() {
   local image
   image=$(env -u JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY -u JAEGER_DEMO_JAEGER_IMAGE_TAG -u JAEGER_DEMO_IMAGE_TAG \

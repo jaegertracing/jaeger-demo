@@ -283,5 +283,5 @@ is included in the cutoff.
 | [#10180](https://github.com/jaegertracing/jaeger/pull/10180) | Manual restore Pod startup, rehomed in [demo #14](https://github.com/jaegertracing/jaeger-demo/pull/14) and later removed with the recovery tooling |
 | [#10031](https://github.com/jaegertracing/jaeger/pull/10031) | Grafana probes and demo smoke checks |
 | [#10172](https://github.com/jaegertracing/jaeger/pull/10172) | Ported the recovery API helpers and their regression tests, later removed with the recovery tooling ([demo #76](https://github.com/jaegertracing/jaeger-demo/issues/76)). |
-| [#10155](https://github.com/jaegertracing/jaeger/pull/10155) | Hosted configuration portions of the batch migration; core configuration stays in core |
+| [#10155](https://github.com/jaegertracing/jaeger/pull/10155) | Hosted configuration portions of the batch migration, rehomed in [demo #274](https://github.com/jaegertracing/jaeger-demo/pull/274) with their regression test; the OCI stack already used `queue_batch` ([demo #9](https://github.com/jaegertracing/jaeger-demo/pull/9)). Core configuration stays in core. |
 | [#9149](https://github.com/jaegertracing/jaeger/pull/9149) | Inspect only its `ci-deploy-demo.yml` hunk; the critical-path work stays in core |

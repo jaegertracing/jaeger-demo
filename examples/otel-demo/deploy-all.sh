@@ -11,7 +11,10 @@ OPENSEARCH_DASHBOARDS_HELM_TIMEOUT="${OPENSEARCH_DASHBOARDS_HELM_TIMEOUT:-60m}"
 
 MODE="${1:-upgrade}"
 IMAGE_TAG="${2:-${JAEGER_DEMO_IMAGE_TAG:-latest}}"
-JAEGER_IMAGE_REPOSITORY="${JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY:-jaegertracing/jaeger}"
+# jaeger-config.yaml batches in the storage exporter queue, which needs core
+# jaegertracing/jaeger#10139. Release 2.23.0 (also "latest") rejects it, so a
+# standalone run defaults to the core main snapshots the hosted demo runs.
+JAEGER_IMAGE_REPOSITORY="${JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY:-jaegertracing/jaeger-snapshot}"
 HOTROD_IMAGE_REPOSITORY="${JAEGER_DEMO_HOTROD_IMAGE_REPOSITORY:-jaegertracing/example-hotrod}"
 JAEGER_IMAGE_TAG="${JAEGER_DEMO_JAEGER_IMAGE_TAG:-$IMAGE_TAG}"
 # renovate: datasource=docker depName=jaegertracing/example-hotrod

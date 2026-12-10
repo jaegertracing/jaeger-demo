@@ -29,7 +29,12 @@ It is driven by `deploy-all.sh`, which supports both clean installs and upgrades
 # or explicitly
 ./deploy-all.sh upgrade
 ```
-- Specify Jaeger all-in-one image tag:
+- Specify the Jaeger all-in-one image tag. The image defaults to
+  `jaegertracing/jaeger-snapshot:latest`, the newest core `main` snapshot, because
+  release 2.23.0 rejects this stack's [trace batching](#trace-batching). A tag is a
+  snapshot tag such as a full core commit SHA. To run a release image instead, set
+  `JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY=jaegertracing/jaeger` and pass a release that
+  includes [jaeger#10139](https://github.com/jaegertracing/jaeger/pull/10139):
 ```bash path=null start=null
 ./deploy-all.sh upgrade <image-tag>
 # Example
@@ -174,6 +179,34 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://shop.demo.jaegertracing.io/fea
   - `jaeger-query-service.yaml`
 
 You can adjust these files and re-run `./deploy-all.sh upgrade` to apply changes.
+
+### Trace batching
+
+Neither trace pipeline uses the deprecated Collector `batch` processor
+([migration](https://opentelemetry.io/blog/2026/collector-batching-migration/)),
+which upstream plans to remove around Collector v0.177.0. Both batch in an
+exporter queue, with the settings core chose in
+[jaeger#10155](https://github.com/jaegertracing/jaeger/pull/10155):
+
+- The demo Collector batches in `otlp/jaeger.sending_queue.batch`: a batch
+  leaves at 8192 spans or after 200ms. Its queue keeps the OTLP exporter's
+  defaults (1000 requests, 10 consumers).
+- Jaeger batches in `jaeger_storage_exporter.queue`: one consumer, 8192
+  request slots, blocking when full, and the same 8192-span or 200ms batch. A
+  slot stays taken until its export completes, so 8192 one-span requests can
+  still fill a batch; it is not a span or memory limit. Jaeger acknowledges a
+  request once it is queued, so a success does not mean OpenSearch has the
+  spans.
+
+`jaeger_storage_exporter.queue.batch` needs a Jaeger build with
+[jaeger#10139](https://github.com/jaegertracing/jaeger/pull/10139): v2.23.0
+rejects it (`partition: idle_timeout must be positive`). The hosted demo runs
+core `main` snapshots, which the deploy workflow validates against this file
+before it changes anything ([image promotion](../../docs/helmfile-image-promotion.md)).
+`./deploy-all.sh` defaults to the `jaegertracing/jaeger-snapshot` repository for
+the same reason ([quick start](#quick-start)).
+`scripts/demo/batching_config_test.py` keeps the batch processor out of both
+stacks' pipelines.
 
 ### UI analytics
 

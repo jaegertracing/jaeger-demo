@@ -26,6 +26,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The OCI Jaeger sets its own telemetry `service.name` in the attributes form
+  core adopted in [jaeger#10244](https://github.com/jaegertracing/jaeger/pull/10244),
+  so it no longer logs the legacy inline map warning at every start; a test keeps
+  the hosted configs on that form now that core no longer checks them
+  ([#275](https://github.com/jaegertracing/jaeger-demo/pull/275),
+  refs [#273](https://github.com/jaegertracing/jaeger-demo/issues/273)).
 - The OTel stack's Jaeger and demo Collector batch spans in their exporter queues
   instead of the deprecated Collector `batch` processor, with the settings core
   adopted in [jaeger#10155](https://github.com/jaegertracing/jaeger/pull/10155);

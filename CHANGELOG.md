@@ -26,6 +26,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the production rollout of the OTel stack's batch
+  migration and the OCI stack's telemetry resource form, with the manual restart
+  of both Jaeger Deployments that put them into effect
+  ([#280](https://github.com/jaegertracing/jaeger-demo/pull/280),
+  refs [#272](https://github.com/jaegertracing/jaeger-demo/issues/272),
+  [#273](https://github.com/jaegertracing/jaeger-demo/issues/273)).
 - The standalone `examples/oci/deploy-all.sh` deploys the newest core `main`
   Jaeger snapshot by default instead of the chart's 2.0.0-rc2 image, which, like
   release 2.23.0, rejects the OCI configuration's `queue_batch` processor. Its tag

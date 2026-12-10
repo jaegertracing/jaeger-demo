@@ -26,6 +26,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The kube-prometheus-stack chart pin moves from 94.4.0 to 94.4.1
+  ([#267](https://github.com/jaegertracing/jaeger-demo/pull/267)). The bundled
+  Grafana and kube-state-metrics subcharts move to 14.7.1 and 9.1.1. With the
+  demo's values the render differs only in the chart version labels: no image
+  or pod template changes, so the next apply of `default/prometheus` re-runs the
+  admission hook Jobs and restarts no Pod.
 - `docs/MIGRATION.md` records the start of phase 9, core removal: the open core
   pull request that removes the hosted assets, the two post-cutoff core
   configuration fixes this repository still lacks, and the credential and
@@ -55,8 +61,6 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#265](https://github.com/jaegertracing/jaeger-demo/pull/265),
   refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259),
   [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
-- The kube-prometheus-stack chart pin moves from 94.4.0 to 94.4.1
-  ([#267](https://github.com/jaegertracing/jaeger-demo/pull/267)).
 
 ## 2026-12-09
 

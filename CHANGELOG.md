@@ -33,6 +33,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#269](https://github.com/jaegertracing/jaeger-demo/pull/269),
   refs [#1](https://github.com/jaegertracing/jaeger-demo/issues/1),
   [jaeger#10191](https://github.com/jaegertracing/jaeger/issues/10191)).
+- `docs/MIGRATION.md` and the ingress-controller dependency inventory record the
+  owner's acceptance of the changed risk of keeping the retired community
+  ingress-nginx controller now that the cluster holds the OpenSearch accounts'
+  Secrets ([#270](https://github.com/jaegertracing/jaeger-demo/pull/270),
+  refs [#41](https://github.com/jaegertracing/jaeger-demo/issues/41),
+  [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 - `docs/MIGRATION.md` records the maintainer's acceptance of the production
   rollouts of the OpenSearch credentials and the read-only public Dashboards
   ([#268](https://github.com/jaegertracing/jaeger-demo/pull/268),

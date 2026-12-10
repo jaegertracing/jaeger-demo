@@ -138,13 +138,13 @@ and distribution are recorded above. The owner has decided to keep the current
 community ingress-nginx controller. No replacement is planned in this migration.
 The owner accepted this risk for a public demo whose data is disposable and
 which held no credentials behind its routes. The configuration in this
-repository now enables the OpenSearch security plugin
-([#42](https://github.com/jaegertracing/jaeger-demo/issues/42)). Once that is
-deployed, the cluster holds the OpenSearch accounts' passwords in Secrets
-([OpenSearch credentials](releases.md#opensearch-credentials)), among them an
-administrator account that can change the security policy, so the premise of
-that acceptance changes. The owner's decision on the changed risk is not
-recorded here. Revisit the decision if an exploitable
+repository enables the OpenSearch security plugin
+([#42](https://github.com/jaegertracing/jaeger-demo/issues/42)). Since its
+deployment on December 4, the cluster holds the OpenSearch accounts' passwords
+in Secrets ([OpenSearch credentials](releases.md#opensearch-credentials)),
+among them an administrator account that can change the security policy, so the
+premise of that acceptance changed. On December 10 the owner accepted the
+changed risk and keeps the controller. Revisit the decision if an exploitable
 ingress-nginx CVE is published, or when the cluster is rebuilt. Any future
 replacement needs its own proposal that defines route, redirect, TLS renewal and
 rollback evidence. The existing production constraints remain unchanged.

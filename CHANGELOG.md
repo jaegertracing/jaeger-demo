@@ -89,6 +89,16 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259),
   [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
 
+### Fixed
+
+- A change to `examples/oci/config.yaml`, `examples/otel-demo/jaeger-config.yaml`
+  or `examples/shared/ui-config.json` now restarts the Jaeger that reads it when it
+  is deployed, instead of only updating its ConfigMap. Each stack's
+  `jaeger-values.yaml` commits the files' checksums as pod labels; after changing
+  one, commit the values `python3 scripts/demo/jaeger_config.py checksums` prints
+  ([#277](https://github.com/jaegertracing/jaeger-demo/pull/277),
+  refs [#276](https://github.com/jaegertracing/jaeger-demo/issues/276)).
+
 ## 2026-12-09
 
 ### Changed

@@ -1745,6 +1745,38 @@ The Deployments keep the `kubectl.kubernetes.io/restartedAt` annotation of the
 restarts that earlier runs made; the
 [live drift report](helmfile-applications.md#live-drift-report) explains it.
 
+## Jaeger configuration
+
+Each Jaeger release reads its collector configuration (`examples/oci/config.yaml`
+or `examples/otel-demo/jaeger-config.yaml`) and the shared
+`examples/shared/ui-config.json` from the `user-config` and `ui-config`
+ConfigMaps. The pinned Jaeger chart puts no checksum of them in the all-in-one pod
+template, and Jaeger reads them only at start, so a changed ConfigMap alone would
+leave Jaeger on the old configuration until something else replaced the Pod. Each
+stack's `jaeger-values.yaml` therefore commits the first 32 hexadecimal digits of
+each file's SHA-256 as the `checksum/user-config` and `checksum/ui-config` entries
+of `allInOne.podLabels`, the only pod template field the chart lets a value set. A
+changed file is then a changed pod template: the release's `wait` and `atomic`
+cover the new configuration, and Jaeger restarts once when the change is
+deployed. Both engines pass `jaeger-values.yaml`, so neither computes anything at
+deploy time ([#276](https://github.com/jaegertracing/jaeger-demo/issues/276)).
+
+After changing one of those files, print the new values and commit them in both
+values files:
+
+<!-- not-rehearsed: prints values from the checkout and reads no cluster; jaeger_config_test.py checks them -->
+```bash
+python3 scripts/demo/jaeger_config.py checksums
+```
+
+`scripts/demo/jaeger_config_test.py` fails while a label is stale, and the
+equivalence check of `make validate` requires both engines' renders to carry the
+labels. The change alters the Jaeger release of its stack, so deploy it as
+[a change that alters a release's objects](#when-a-change-alters-a-releases-objects).
+A change to `ui-config.json` restarts both. The all-in-one Deployment uses the
+`Recreate` strategy, so Jaeger is unavailable while the new Pod starts, and the
+OCI stack, which stores traces in memory, starts empty.
+
 ## Merging a change
 
 A merged change takes effect at the next scheduled run, which deploys the

@@ -17,6 +17,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import chart_archives  # noqa: E402
+import jaeger_config  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -148,6 +149,11 @@ def compare(namespace, name, chart, flags, fixture):
             data = [obj["data"] for (_, kind, _, key), obj in render.items() if (kind, key) == ("ConfigMap", "ui-config")]
             if data != [{"ui-config.json": (ROOT / UI_CONFIG).read_text()}]:
                 raise ValueError(f"The {label} render of {namespace}/jaeger does not carry {UI_CONFIG}")
+            # The chart rolls no Pod for a changed ConfigMap, so the pod template carries the
+            # checksums of both configuration files (jaeger_config.py).
+            labels = render[("apps/v1", "Deployment", "", "jaeger")]["spec"]["template"]["metadata"]["labels"]
+            if any(labels.get(key) != value for key, value in jaeger_config.checksums(stack).items()):
+                raise ValueError(f"The {label} render of {namespace}/jaeger lacks its configuration checksums")
         for component, deploy in [("jaeger", "jaeger"), ("hotrod", "jaeger-hotrod")]:
             img = IMAGES[stack][component]
             containers = actual[("apps/v1", "Deployment", "", deploy)]["spec"]["template"]["spec"]["containers"]

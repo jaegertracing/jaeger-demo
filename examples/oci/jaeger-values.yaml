@@ -3,6 +3,13 @@
 
 global:
   imageRegistry: docker.io
+allInOne:
+  # The chart rolls no Pod when config.yaml or ui-config.json changes, so the pod
+  # template carries their checksums. Print the current values with:
+  # python3 scripts/demo/jaeger_config.py checksums
+  podLabels:
+    checksum/user-config: "71c4d077fb1f2a1b9f2f2ad071099ed7"
+    checksum/ui-config: "baa72876c3169899eb08677440e55a0e"
 hotrod:
   enabled: true
   image:

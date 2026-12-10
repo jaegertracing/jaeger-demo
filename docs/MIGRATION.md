@@ -629,7 +629,7 @@ Exit criteria:
   - Limits of this evidence:
     - The OCI Jaeger keeps traces in memory, so its traces from before 03:27 UTC were lost at the restart.
     - The old OCI Pod's logs were not read before the restart; this shows the inline resource warning absent afterwards, not present before.
-    - Both pod templates now carry a `kubectl.kubernetes.io/restartedAt` annotation set outside Helm, which the drift report classifies as `rollout-restart`.
+    - Both pod templates now carry a `kubectl.kubernetes.io/restartedAt` annotation set outside Helm. The drift report (`scripts/demo/live_drift.py`) explains it as `rollout-restart` only for the Deployments in its `RESTARTED` list, which has `jaeger/jaeger` and not `default/jaeger`, so a drift report would show `default/jaeger`'s annotation as unexplained. Deploy runs use the drift report only to gate a first companion install, so no run depends on it.
     - The `spanmetrics` alias warning is unrelated to this rollout; core's own `cmd/jaeger/config-spm.yaml` still uses the alias.
     - Everything read from Cloud Shell was transcribed from screenshots of the terminal.
   - Not done: the maintainer's acceptance of this rollout. #272 and #273 stay open until he decides. [#277](https://github.com/jaegertracing/jaeger-demo/pull/277), the fix for #276, merged as `ce2c3a0` at 03:29:16 UTC, after these restarts, with checksum labels that match both configurations above; no run has applied it yet. Its first apply changes both Jaeger pod templates and so restarts each Jaeger once more. #276 stays open until that rollout is recorded.

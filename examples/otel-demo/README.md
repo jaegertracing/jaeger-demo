@@ -316,6 +316,9 @@ The Jaeger deployment uses `jaeger-config.yaml` to configure the Jaeger v2
 `jaeger_storage` extension against the in-cluster OpenSearch service. The Helm
 chart storage type is set to `elasticsearch` for compatibility with the chart's
 persistent-storage wiring, while the Jaeger runtime config points at OpenSearch.
+After changing `jaeger-config.yaml`, commit the new `checksum/user-config` in
+`jaeger-values.yaml`, or the change would not restart Jaeger
+([Jaeger configuration](../../docs/releases.md#jaeger-configuration)).
 
 ### OpenSearch credentials
 

@@ -140,6 +140,10 @@ This routes incoming HTTP traffic to the respective Kubernetes services based on
 
 🔧 Remarks
 
+📌 After changing `config.yaml`, commit the new `checksum/user-config` in
+`jaeger-values.yaml`, or the change would not restart Jaeger
+([Jaeger configuration](../../docs/releases.md#jaeger-configuration)).
+
 📌 The current configuration is set to run in the default namespace.
 You can use any custom namespace by making minor adjustments in:
 ``` bash

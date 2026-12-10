@@ -6,6 +6,12 @@ global:
 
 allInOne:
   enabled: true
+  # The chart rolls no Pod when jaeger-config.yaml or ui-config.json changes, so the
+  # pod template carries their checksums. Print the current values with:
+  # python3 scripts/demo/jaeger_config.py checksums
+  podLabels:
+    checksum/user-config: "4885aa2e800408c1220d745207cae336"
+    checksum/ui-config: "baa72876c3169899eb08677440e55a0e"
   extraEnv: []
   # The CA that verifies the OpenSearch REST certificate (tls.ca_file in
   # jaeger-config.yaml), from the Secret opensearch_security.py bootstrap creates (#219).

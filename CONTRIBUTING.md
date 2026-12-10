@@ -112,6 +112,16 @@ deployment.
   `examples/otel-demo/load-generator.yaml`. `scripts/demo/companion_test.py`
   fails while either is stale
   ([trace generator script](docs/releases.md#trace-generator-script)).
+- **Jaeger configuration.** Each stack's `jaeger-values.yaml` commits the checksums
+  of the configuration files its Jaeger release reads as the `checksum/user-config`
+  and `checksum/ui-config` entries of `allInOne.podLabels`, which is what restarts
+  Jaeger when its configuration changes. After a change to
+  `examples/oci/config.yaml`, `examples/otel-demo/jaeger-config.yaml` or
+  `examples/shared/ui-config.json`, run
+  `python3 scripts/demo/jaeger_config.py checksums` and commit the printed values in
+  `examples/oci/jaeger-values.yaml` and `examples/otel-demo/jaeger-values.yaml`.
+  `scripts/demo/jaeger_config_test.py` fails while either is stale
+  ([Jaeger configuration](docs/releases.md#jaeger-configuration)).
 - **Chart versions.** After a chart pin changes in either `deploy-all.sh`, run
   `python3 scripts/utils/update-chart-archives.py` and commit the resulting
   `scripts/demo/chart-archives.lock.json`. It downloads each of the four pinned archives,

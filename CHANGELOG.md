@@ -26,6 +26,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the maintainer's decision that Helmfile
+  deployments keep no component scope: every run applies all ten releases, and
+  `helmfile_selection.py` stays a render and review tool
+  ([#271](https://github.com/jaegertracing/jaeger-demo/pull/271),
+  fixes [#206](https://github.com/jaegertracing/jaeger-demo/issues/206)).
 - `docs/MIGRATION.md` records the start of phase 9, core removal: the open core
   pull request that removes the hosted assets, the two post-cutoff core
   configuration fixes this repository still lacks, and the credential and

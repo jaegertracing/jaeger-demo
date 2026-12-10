@@ -40,8 +40,8 @@ rendering and review. A deployment does not take one: every run of the Helmfile
 engine applies all ten releases, the OCI stack first and each stack's companions
 after its applications, and helm-diff decides which ones change
 ([what a Helmfile run does](releases.md#what-a-helmfile-run-does);
-[#206](https://github.com/jaegertracing/jaeger-demo/issues/206) records the
-decision on component-scoped deployments).
+the [migration plan](MIGRATION.md#5-helmfile-conversion) records the decision of
+[#206](https://github.com/jaegertracing/jaeger-demo/issues/206) to keep it that way).
 
 ## Render a component
 

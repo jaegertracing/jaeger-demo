@@ -27,6 +27,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 ### Changed
 
 - `docs/MIGRATION.md` records the maintainer's acceptance of the production
+  rollouts of the OpenSearch credentials and the read-only public Dashboards
+  ([#268](https://github.com/jaegertracing/jaeger-demo/pull/268),
+  refs [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
+- `docs/MIGRATION.md` records the maintainer's acceptance of the production
   rollout of the normalized-path forwarding to OpenSearch Dashboards
   ([#266](https://github.com/jaegertracing/jaeger-demo/pull/266),
   refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259),

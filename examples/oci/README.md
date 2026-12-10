@@ -35,6 +35,16 @@ bash ./deploy-all.sh
 ```
 This script will automatically install and configure all components on your Kubernetes , To deal with individual components refer to deploy-all.sh script .
 
+Jaeger defaults to `jaegertracing/jaeger-snapshot:latest`, the newest core `main`
+snapshot, because no Jaeger release yet has the `queue_batch` processor that
+`config.yaml` uses ([jaeger#10145](https://github.com/jaegertracing/jaeger/pull/10145)):
+the chart's default image (2.0.0-rc2) and `jaegertracing/jaeger:latest` (2.23.0)
+both reject it. A tag argument, `bash ./deploy-all.sh upgrade <tag>`, names a
+Jaeger snapshot tag such as a full core commit SHA. HotROD keeps the release
+`jaeger-values.yaml` pins unless `JAEGER_DEMO_HOTROD_IMAGE_TAG` names another.
+`JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY` and `JAEGER_DEMO_HOTROD_IMAGE_REPOSITORY`
+select other repositories, for example a release that includes #10145.
+
 ### Retry a failed monitoring release
 
 From the repository root, upgrade only the existing monitoring release with:

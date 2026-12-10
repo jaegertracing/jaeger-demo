@@ -26,6 +26,13 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The standalone `examples/oci/deploy-all.sh` deploys the newest core `main`
+  Jaeger snapshot by default instead of the chart's 2.0.0-rc2 image, which, like
+  release 2.23.0, rejects the OCI configuration's `queue_batch` processor. Its tag
+  argument now selects only the Jaeger snapshot; HotROD keeps its pinned release
+  unless `JAEGER_DEMO_HOTROD_IMAGE_TAG` is set. Hosted runs do not change
+  ([#279](https://github.com/jaegertracing/jaeger-demo/pull/279),
+  refs [#278](https://github.com/jaegertracing/jaeger-demo/issues/278)).
 - The OCI Jaeger sets its own telemetry `service.name` in the attributes form
   core adopted in [jaeger#10244](https://github.com/jaegertracing/jaeger/pull/10244),
   so it no longer logs the legacy inline map warning at every start; a test keeps

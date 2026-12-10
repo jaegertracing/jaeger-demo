@@ -30,7 +30,9 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   instead of the deprecated Collector `batch` processor, with the settings core
   adopted in [jaeger#10155](https://github.com/jaegertracing/jaeger/pull/10155);
   a test keeps the processor out of both stacks' pipelines now that core no
-  longer checks these files
+  longer checks these files. Because release 2.23.0 rejects that configuration,
+  the standalone `examples/otel-demo/deploy-all.sh` now defaults to the
+  `jaegertracing/jaeger-snapshot` image
   ([#274](https://github.com/jaegertracing/jaeger-demo/pull/274),
   refs [#272](https://github.com/jaegertracing/jaeger-demo/issues/272)).
 - The kube-prometheus-stack chart pin moves from 94.4.0 to 94.4.1

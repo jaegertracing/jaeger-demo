@@ -29,7 +29,12 @@ It is driven by `deploy-all.sh`, which supports both clean installs and upgrades
 # or explicitly
 ./deploy-all.sh upgrade
 ```
-- Specify Jaeger all-in-one image tag:
+- Specify the Jaeger all-in-one image tag. The image defaults to
+  `jaegertracing/jaeger-snapshot:latest`, the newest core `main` snapshot, because
+  release 2.23.0 rejects this stack's [trace batching](#trace-batching). A tag is a
+  snapshot tag such as a full core commit SHA. To run a release image instead, set
+  `JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY=jaegertracing/jaeger` and pass a release that
+  includes [jaeger#10139](https://github.com/jaegertracing/jaeger/pull/10139):
 ```bash path=null start=null
 ./deploy-all.sh upgrade <image-tag>
 # Example
@@ -198,6 +203,8 @@ exporter queue, with the settings core chose in
 rejects it (`partition: idle_timeout must be positive`). The hosted demo runs
 core `main` snapshots, which the deploy workflow validates against this file
 before it changes anything ([image promotion](../../docs/helmfile-image-promotion.md)).
+`./deploy-all.sh` defaults to the `jaegertracing/jaeger-snapshot` repository for
+the same reason ([quick start](#quick-start)).
 `scripts/demo/batching_config_test.py` keeps the batch processor out of both
 stacks' pipelines.
 

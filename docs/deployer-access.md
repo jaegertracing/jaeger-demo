@@ -224,9 +224,11 @@ kubeconfig and with explicit maintainer approval. It discards the stored traces:
 generated traces are disposable and no backup tooling exists. Run
 `./deploy-all.sh clean` in the stack's example directory (`examples/oci` or
 `examples/otel-demo`) from a checkout of the reviewed commit. Pass the image
-tag as the second argument or in `JAEGER_DEMO_IMAGE_TAG`; the repositories default
-to the release images and `JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY` and
-`JAEGER_DEMO_HOTROD_IMAGE_REPOSITORY` override them. Running `scripts/demo/deploy.py` with
+tag as the second argument or in `JAEGER_DEMO_IMAGE_TAG`. The OTel stack's Jaeger
+repository defaults to `jaegertracing/jaeger-snapshot`, because release 2.23.0
+rejects its configuration; the other repositories default to the release images.
+`JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY` and `JAEGER_DEMO_HOTROD_IMAGE_REPOSITORY`
+override them. Running `scripts/demo/deploy.py` with
 `JAEGER_DEMO_DEPLOY_MODE=clean` also works from a shell, but it first resolves
 snapshot image tags and so needs `MAIN_SHA`, the `jaegertracing/jaeger` commit to
 deploy.

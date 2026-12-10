@@ -182,6 +182,21 @@ expected_jaeger_helm_args() {
   ' _ "$SCRIPT" "$1"
 }
 
+# Release 2.23.0, which "latest" names, rejects the storage exporter queue batch in
+# jaeger-config.yaml, so a standalone run defaults to the core main snapshot. The
+# deploy workflow sets the snapshot repository itself.
+testStandaloneJaegerImageDefaultsToTheCoreMainSnapshot() {
+  local image
+  image=$(env -u JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY -u JAEGER_DEMO_JAEGER_IMAGE_TAG -u JAEGER_DEMO_IMAGE_TAG \
+    bash -c 'source "$1" upgrade; printf "%s:%s" "$JAEGER_IMAGE_REPOSITORY" "$JAEGER_IMAGE_TAG"' _ "$SCRIPT")
+  assertEquals "jaegertracing/jaeger-snapshot:latest" "$image"
+  image=$(env -u JAEGER_DEMO_JAEGER_IMAGE_TAG -u JAEGER_DEMO_IMAGE_TAG JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY=jaegertracing/jaeger \
+    bash -c 'source "$1" upgrade 2.24.0; printf "%s:%s" "$JAEGER_IMAGE_REPOSITORY" "$JAEGER_IMAGE_TAG"' _ "$SCRIPT")
+  assertEquals "jaegertracing/jaeger:2.24.0" "$image"
+  assertContains "$(cat "$(dirname "$SCRIPT")/../../.github/workflows/ci-deploy-demo.yml")" \
+    "JAEGER_DEMO_JAEGER_IMAGE_REPOSITORY: jaegertracing/jaeger-snapshot"
+}
+
 testJaegerHelmArgvIsExactInEveryMode() {
   local dir expected_args mode reviewed command namespace output
   dir=$(dirname "$SCRIPT")

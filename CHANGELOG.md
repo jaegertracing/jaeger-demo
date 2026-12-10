@@ -26,6 +26,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the maintainer's acceptance of the production
+  rollout of the OTel stack's batch migration and the OCI stack's telemetry
+  resource form
+  ([#281](https://github.com/jaegertracing/jaeger-demo/pull/281),
+  refs [#272](https://github.com/jaegertracing/jaeger-demo/issues/272),
+  [#273](https://github.com/jaegertracing/jaeger-demo/issues/273)).
 - `docs/MIGRATION.md` records the production rollout of the OTel stack's batch
   migration and the OCI stack's telemetry resource form, with the manual restart
   of both Jaeger Deployments that put them into effect

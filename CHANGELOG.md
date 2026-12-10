@@ -26,6 +26,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the maintainer's acceptance of the production
+  rollout of the normalized-path forwarding to OpenSearch Dashboards
+  ([#266](https://github.com/jaegertracing/jaeger-demo/pull/266),
+  refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259),
+  [#220](https://github.com/jaegertracing/jaeger-demo/issues/220),
+  [#42](https://github.com/jaegertracing/jaeger-demo/issues/42)).
 - `docs/MIGRATION.md` records the production rollout of the forwarding of
   nginx's normalized path and a fixed `Host` to OpenSearch Dashboards, and the
   public answers to the known usage-counter detours read afterwards

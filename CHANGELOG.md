@@ -32,6 +32,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   demo's values the render differs only in the chart version labels: no image
   or pod template changes, so the next apply of `default/prometheus` re-runs the
   admission hook Jobs and restarts no Pod.
+- `docs/MIGRATION.md` records the maintainer's decision that Helmfile
+  deployments keep no component scope: every run applies all ten releases, and
+  `helmfile_selection.py` stays a render and review tool
+  ([#271](https://github.com/jaegertracing/jaeger-demo/pull/271),
+  fixes [#206](https://github.com/jaegertracing/jaeger-demo/issues/206)).
 - `docs/MIGRATION.md` records the start of phase 9, core removal: the open core
   pull request that removes the hosted assets, the two post-cutoff core
   configuration fixes this repository still lacks, and the credential and

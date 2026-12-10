@@ -38,6 +38,8 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#265](https://github.com/jaegertracing/jaeger-demo/pull/265),
   refs [#259](https://github.com/jaegertracing/jaeger-demo/issues/259),
   [#220](https://github.com/jaegertracing/jaeger-demo/issues/220)).
+- The kube-prometheus-stack chart pin moves from 94.4.0 to 94.4.1
+  ([#267](https://github.com/jaegertracing/jaeger-demo/pull/267)).
 
 ## 2026-12-09
 

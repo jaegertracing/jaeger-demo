@@ -82,7 +82,7 @@ It is access the role already grants: no rule changes.
 | --- | --- | --- | --- | --- |
 | `helm list -n <namespace> --max 0 -o json` | `release_phases.list_args` | both | list | Helm lists a namespace's release records by label, one namespace at a time |
 | `helm history <release> -n <namespace> --max 1 -o json` | the `read_status` callback of `release_phases.selected_statuses` | both | list | Reads one release's records when the listing omits it |
-| `helm diff upgrade --allow-unreleased=false --suppress-secrets` | `helmfile apply`, helm-diff 3.15.15 | both | list, get | Reads the stored manifest and hooks; its render runs the charts' `lookup` of a Secret |
+| `helm diff upgrade --allow-unreleased=false --suppress-secrets` | `helmfile apply`, helm-diff 3.15.16 | both | list, get | Reads the stored manifest and hooks; its render runs the charts' `lookup` of a Secret |
 | `helmfile apply` or `sync` with `--install=false --reset-values` (Helm's default `--server-side=auto`; a companion release adds `--server-side=true --force-conflicts`) | the `reconcile` callback of `release_phases.run` | both | list, get, create, update, delete | Writes the new revision, marks the previous one superseded, reads a revision by name to roll back on failure, and deletes revisions beyond `historyMax` (10) |
 | `helm install demo-resources` with `--server-side=true --wait=legacy --create-namespace=false` | `release_phases.install_args` | manual | list, create, update | Checks that the name is unused, writes revision 1 and records its status |
 
@@ -94,7 +94,7 @@ The module lists them as named `get` requests for both identities
 (`NAMED_SECRET_READS`), and the rule above already allows them. The engine does
 not read `opensearch-security-admin`, which no Pod references.
 
-What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.15:
+What the rows rest on, from Helm 4.3.2 and helm-diff 3.15.16:
 
 - **helm-diff.** It reads the stored release with `helm get manifest` and
   `helm get hooks`, then, under Helm 4 and without its own `--dry-run` flag,

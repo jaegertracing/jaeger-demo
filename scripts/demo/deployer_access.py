@@ -68,7 +68,7 @@ HELMFILE_COMMANDS = (
     HelmfileCommand("helm history <release> -n <namespace> --max 1 -o json",
                     "release_phases.selected_statuses read_status", ("list",), BOTH,
                     "reads one release's records by label when the listing omits it"),
-    HelmfileCommand("helm diff upgrade --allow-unreleased=false --suppress-secrets", "helmfile apply, helm-diff 3.15.15",
+    HelmfileCommand("helm diff upgrade --allow-unreleased=false --suppress-secrets", "helmfile apply, helm-diff 3.15.16",
                     ("list", "get"), BOTH, "helm get manifest and helm get hooks list the records; under Helm 4 the "
                     "render is helm template --dry-run=server --is-upgrade, whose lookup calls read a Secret by name "
                     "in the release namespace (the Grafana admin password)"),

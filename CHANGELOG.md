@@ -26,6 +26,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- `docs/MIGRATION.md` records the maintainer's acceptance of the production
+  rollout of the Jaeger configuration checksum labels
+  ([#284](https://github.com/jaegertracing/jaeger-demo/pull/284),
+  fixes [#276](https://github.com/jaegertracing/jaeger-demo/issues/276)).
 - `docs/MIGRATION.md` records the production rollout of the Jaeger configuration
   checksum labels: one restart of each Jaeger at the first apply, then an apply
   with no configuration or image change that kept both Pods

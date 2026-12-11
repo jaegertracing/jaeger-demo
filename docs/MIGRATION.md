@@ -644,5 +644,5 @@ Exit criteria:
     - The first apply's Pods were read about 100 minutes after the run, not during it.
     - Every scheduled run restarts both Jaegers when core `main` has published a new snapshot. That predates #277 and is not part of #276.
     - Everything read from Cloud Shell was transcribed from screenshots of the terminal.
-  - Not done: the maintainer's acceptance of this rollout. #276 stays open until he decides.
+  - Accepted: the maintainer (`jkowall`) accepted this rollout at about 14:17 UTC on December 11, on the evidence above, with "Accept #276". The acceptance covers #277 as applied by run 48554096787 and the no-op apply of run 48795409069. It does not cover what was not shown in production: a restart caused by a configuration change, which no change has exercised since #277.
 - Add delivering PR links, merged commits and evidence as phases complete. Do not mark planned work complete.

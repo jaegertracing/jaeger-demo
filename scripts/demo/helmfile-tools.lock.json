@@ -26,7 +26,7 @@
     },
     "helm-diff": {
       "repository": "databus23/helm-diff",
-      "version": "v3.15.15",
+      "version": "v3.15.16",
       "sha256": {
         "v3.15.15/darwin-amd64": "214d890745b45679400442552ad4554fb4df622b92d031931536eff85bdb46c2",
         "v3.15.15/darwin-arm64": "af2834052ba32fe8006a44a31db16cad30baf1c46f6b59160b092974578d7798",

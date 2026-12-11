@@ -54,7 +54,7 @@ REASONS = {
     "daemonset-generation": "deprecated.daemonset.template.generation annotation that the DaemonSet controller writes",
     "prometheus-operator-validated": "prometheus-operator-validated: \"true\" annotation that the monitoring chart's "
                                      "PrometheusRule mutating admission webhook adds",
-    "rollout-restart": "kubectl rollout restart annotation in the pod template of a Deployment that a run restarted",
+    "rollout-restart": "kubectl rollout restart annotation in the pod template of a Deployment that a run or an operator restarted",
     "grafana-admin-password": "Grafana admin password that the chart keeps from the live Secret by lookup, "
                               "and the pod template checksum computed from it",
     "hook-deleted": "Helm hook with the hook-succeeded delete policy, absent after a successful run",

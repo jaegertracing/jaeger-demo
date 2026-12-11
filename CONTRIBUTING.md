@@ -6,8 +6,7 @@
 Open an issue describing the requested change before a PR. Keep one issue per PR,
 update documentation alongside behavior, and retain existing copyright/license
 headers. New files use the current-year Jaeger copyright and Apache-2.0 SPDX
-identifier. Maintainers review changes under
-[CODEOWNERS](.github/CODEOWNERS) and the organization
+identifier. Maintainers review changes under the organization
 [AI Usage Policy](AI_POLICY.md).
 
 Sign each new commit with `git commit -s`. Capitalize the first word after a
@@ -341,7 +340,7 @@ other than the four below changed.
 
 6. Get a review from another maintainer. Branch protection on `main` requires an
    approval from someone other than the last pusher, so the maintainer who pushed
-   cannot approve the PR. Without a second code owner, a maintainer on the rule's
+   cannot approve the PR. When no other maintainer can review, a maintainer on the rule's
    review bypass list merges it; the required checks still apply. Read the rule
    with `gh api repos/jaegertracing/jaeger-demo/branches/main/protection`.
 

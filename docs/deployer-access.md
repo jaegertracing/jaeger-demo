@@ -186,7 +186,7 @@ against someone who controls the identity:
   volume cannot be shrunk again.
 
 A hostile holder can therefore reach cluster-administrator access. The control is
-who can use the identity: code-owner review and merge to `main`, a `main`-only
+who can use the identity: required review and merge to `main`, a `main`-only
 branch policy on both GitHub environments, and reviewer approval of each
 `demo-apply` run. Those are GitHub settings. This repository cannot show them, so
 verify them before binding an identity. The narrow rules protect against

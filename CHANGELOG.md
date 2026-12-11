@@ -30,7 +30,7 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   template annotation that a manual `kubectl rollout restart` leaves on
   `default/jaeger` as `rollout-restart`, as it already did on `jaeger/jaeger`,
   instead of classifying that Deployment as unexplained
-  (fixes [#285](https://github.com/jaegertracing/jaeger-demo/issues/285)).
+  (refs [#285](https://github.com/jaegertracing/jaeger-demo/issues/285)).
 
 ### Changed
 

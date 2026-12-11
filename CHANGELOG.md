@@ -22,6 +22,16 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-11
+
+### Changed
+
+- `docs/MIGRATION.md` records the production rollout of the Jaeger configuration
+  checksum labels: one restart of each Jaeger at the first apply, then an apply
+  with no configuration or image change that kept both Pods
+  ([#283](https://github.com/jaegertracing/jaeger-demo/pull/283),
+  refs [#276](https://github.com/jaegertracing/jaeger-demo/issues/276)).
+
 ## 2026-12-10
 
 ### Changed

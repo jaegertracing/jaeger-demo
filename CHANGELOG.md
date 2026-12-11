@@ -42,6 +42,10 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The pinned helm-diff moves from v3.15.15 to v3.15.16
+  ([#287](https://github.com/jaegertracing/jaeger-demo/pull/287)). Its fixes are
+  in the three-way merge, which the Helmfile engine does not enable, and in value
+  reuse, which `--reset-values` skips, so deploy runs detect the same changes.
 - The kube-prometheus-stack chart pin moves from 94.4.1 to 94.4.2
   ([#282](https://github.com/jaegertracing/jaeger-demo/pull/282)). Its bundled
   subcharts are unchanged, and the pinned admission webhook hook image follows the

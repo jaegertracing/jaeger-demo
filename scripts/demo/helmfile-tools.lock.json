@@ -26,12 +26,12 @@
     },
     "helm-diff": {
       "repository": "databus23/helm-diff",
-      "version": "v3.15.15",
+      "version": "v3.15.16",
       "sha256": {
-        "v3.15.15/darwin-amd64": "214d890745b45679400442552ad4554fb4df622b92d031931536eff85bdb46c2",
-        "v3.15.15/darwin-arm64": "af2834052ba32fe8006a44a31db16cad30baf1c46f6b59160b092974578d7798",
-        "v3.15.15/linux-amd64": "504e99410611daa70702362e1b10dc74929df8a912cb3f6b5d21d1ee9d0cb7d9",
-        "v3.15.15/linux-arm64": "fc046bf3c3f63a435741fe8c37a9d740dfa17ea7f5f0c2a9da2c0222bb4384e6"
+        "v3.15.16/darwin-amd64": "6711ea5ed9c0b205301c55df45be9ab760d2a30f5ca55ebf9c6df00cb66cff76",
+        "v3.15.16/darwin-arm64": "60a0f6db457daa44858f7b84596878f0643f423fce6b5a4e5a7deb4971997875",
+        "v3.15.16/linux-amd64": "41396f43a9cbd78831d72cd28f30e828a2d8f158d0c9c1acacfe1bafbaeb703f",
+        "v3.15.16/linux-arm64": "2459d44b46d628e70de79cc3cbf70788f1e97aef6924398628f44452b1245e9b"
       }
     },
     "kubeconform": {

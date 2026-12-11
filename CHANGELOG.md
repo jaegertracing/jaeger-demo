@@ -24,6 +24,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ## 2026-12-11
 
+### Fixed
+
+- The live drift report explains the `kubectl.kubernetes.io/restartedAt` pod
+  template annotation that a manual `kubectl rollout restart` leaves on
+  `default/jaeger` as `rollout-restart`, as it already did on `jaeger/jaeger`,
+  instead of classifying that Deployment as unexplained
+  ([#286](https://github.com/jaegertracing/jaeger-demo/pull/286),
+  refs [#285](https://github.com/jaegertracing/jaeger-demo/issues/285)).
+
 ### Changed
 
 - `docs/MIGRATION.md` records the maintainer's acceptance of the production

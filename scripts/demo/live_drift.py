@@ -54,7 +54,8 @@ REASONS = {
     "daemonset-generation": "deprecated.daemonset.template.generation annotation that the DaemonSet controller writes",
     "prometheus-operator-validated": "prometheus-operator-validated: \"true\" annotation that the monitoring chart's "
                                      "PrometheusRule mutating admission webhook adds",
-    "rollout-restart": "kubectl rollout restart annotation in the pod template of a Deployment that a run or an operator restarted",
+    "rollout-restart": "kubectl rollout restart annotation in the pod template of a Deployment or StatefulSet that a run "
+                       "or an operator restarted",
     "grafana-admin-password": "Grafana admin password that the chart keeps from the live Secret by lookup, "
                               "and the pod template checksum computed from it",
     "hook-deleted": "Helm hook with the hook-succeeded delete policy, absent after a successful run",
@@ -72,7 +73,9 @@ GRAFANA_SECRET = "v1:Secret:default:prometheus-grafana"
 GRAFANA_DEPLOYMENT = "apps/v1:Deployment:default:prometheus-grafana"
 GRAFANA_CHECKSUM = ("spec", "template", "metadata", "annotations", "checksum/secret")
 RESTARTED = {"apps/v1:Deployment:default:trace-generator", "apps/v1:Deployment:jaeger:trace-generator",
-             "apps/v1:Deployment:default:jaeger", "apps/v1:Deployment:jaeger:jaeger"}
+             "apps/v1:Deployment:default:jaeger", "apps/v1:Deployment:jaeger:jaeger",
+             "apps/v1:Deployment:opensearch:opensearch-dashboards",
+             "apps/v1:StatefulSet:opensearch:opensearch-cluster-single"}
 WEBHOOKS = {"admissionregistration.k8s.io/v1:MutatingWebhookConfiguration:-:prometheus-kube-prometheus-admission",
             "admissionregistration.k8s.io/v1:ValidatingWebhookConfiguration:-:prometheus-kube-prometheus-admission"}
 # Map-typed fields of built-in kinds and object metadata. An entry under them is never
@@ -212,7 +215,7 @@ RULES = tuple(_server_defaults()) + (
     # The monitoring chart's prometheusrulemutate webhook adds this exact value to every PrometheusRule it admits.
     Rule("prometheus-operator-validated", {"monitoring.coreos.com/v1:PrometheusRule"},
          ("metadata", "annotations", "prometheus-operator-validated"), "true"),
-    Rule("rollout-restart", {"apps/v1:Deployment"},
+    Rule("rollout-restart", {"apps/v1:Deployment", "apps/v1:StatefulSet"},
          ("spec", "template", "metadata", "annotations", "kubectl.kubernetes.io/restartedAt"), ANY,
          lambda ctx: ctx["identity"] in RESTARTED),
     Rule("kubectl-last-applied", None, ("metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration"),

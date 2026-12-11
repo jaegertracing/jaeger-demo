@@ -246,6 +246,31 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(one("default/jaeger", render, live)["unexplainedFields"],
                          ["metadata.annotations.kubectl.kubernetes.io/last-applied-configuration"])
 
+    def test_the_restart_annotation_is_explained_only_on_the_restarted_deployments(self):
+        restarted = {"kubectl.kubernetes.io/restartedAt": "2026-12-10T03:27:39Z"}
+        path = "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"
+
+        def workload(release, name, kind="Deployment"):
+            render = deployment()
+            render["kind"] = kind
+            render["metadata"] = {"name": name, "namespace": release.split("/")[0]}
+            live = as_live(render, release)
+            live["spec"]["template"]["metadata"]["annotations"] = restarted
+            return one(release, render, live)
+
+        # Both Jaeger Deployments were restarted by kubectl rollout restart (#285).
+        for release in ("default/jaeger", "jaeger/jaeger"):
+            with self.subTest(release=release):
+                entry = workload(release, "jaeger")
+                self.assertEqual((entry["class"], entry["reasons"]), ("explained", ["helm-ownership", "rollout-restart"]))
+        # Another Deployment of the same release, or a pod template of another kind, is drift.
+        for release, name, kind in (("default/jaeger", "jaeger-hotrod", "Deployment"),
+                                    ("otel-demo/otel-demo", "jaeger", "Deployment"),
+                                    ("default/jaeger", "jaeger", "StatefulSet")):
+            with self.subTest(release=release, name=name, kind=kind):
+                entry = workload(release, name, kind)
+                self.assertEqual((entry["class"], entry["unexplainedFields"]), ("unexplained", [path]))
+
     def test_the_operator_validation_annotation_is_explained_only_on_a_prometheus_rule_set_to_true(self):
         release = "default/prometheus"
 

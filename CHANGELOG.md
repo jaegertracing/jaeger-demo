@@ -35,6 +35,11 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Changed
 
+- The kube-prometheus-stack chart pin moves from 94.4.1 to 94.4.2
+  ([#282](https://github.com/jaegertracing/jaeger-demo/pull/282)). Its bundled
+  subcharts are unchanged. With the demo's values the render differs only in the
+  chart version labels: no image or pod template changes, so the next apply of
+  `default/prometheus` re-runs the admission hook Jobs and restarts no Pod.
 - `docs/MIGRATION.md` records the maintainer's acceptance of the production
   rollout of the Jaeger configuration checksum labels
   ([#284](https://github.com/jaegertracing/jaeger-demo/pull/284),

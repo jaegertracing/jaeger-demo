@@ -1,6 +1,6 @@
 {
   "charts": {
-    "kube-prometheus-stack-94.4.1.tgz": "2ea1d1d636578b935e77dc40f2ce16e88137871c6d2a57977225c9ad046ecc23",
+    "kube-prometheus-stack-94.4.2.tgz": "c45ed0888fa9bd0128ad28074ee377e644af832bd4e0f819e35fe656a6b412d0",
     "opensearch-3.10.0.tgz": "e42d5084e3e440c61dceb19def26b28a5586a6693a57229081e4caee70a4356b",
     "opensearch-dashboards-3.10.0.tgz": "02a1adc978fce8a1e91fe94ec328dc8fd2d51ac0ca00d497c98c5ba2b8d975d6",
     "opentelemetry-demo-0.42.8.tgz": "c2036741c35424e26bace06471c342f82e4ebcae7a1d2afebb72bd9b427c0aa6"

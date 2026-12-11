@@ -26,6 +26,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
 
 ### Fixed
 
+- The live drift report also explains the `kubectl.kubernetes.io/restartedAt`
+  annotation on `opensearch/opensearch-dashboards` and on the
+  `opensearch/opensearch-cluster-single` StatefulSet, which the OpenSearch
+  credential rotation and certificate reissue procedures restart, instead of
+  classifying them as unexplained
+  (refs [#288](https://github.com/jaegertracing/jaeger-demo/issues/288)).
 - The live drift report explains the `kubectl.kubernetes.io/restartedAt` pod
   template annotation that a manual `kubectl rollout restart` leaves on
   `default/jaeger` as `rollout-restart`, as it already did on `jaeger/jaeger`,

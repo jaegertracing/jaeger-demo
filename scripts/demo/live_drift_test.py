@@ -246,7 +246,7 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(one("default/jaeger", render, live)["unexplainedFields"],
                          ["metadata.annotations.kubectl.kubernetes.io/last-applied-configuration"])
 
-    def test_the_restart_annotation_is_explained_only_on_the_restarted_deployments(self):
+    def test_the_restart_annotation_is_explained_only_on_the_restarted_workloads(self):
         restarted = {"kubectl.kubernetes.io/restartedAt": "2026-12-10T03:27:39Z"}
         path = "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"
 
@@ -258,15 +258,24 @@ class ReasonTests(unittest.TestCase):
             live["spec"]["template"]["metadata"]["annotations"] = restarted
             return one(release, render, live)
 
-        # Both Jaeger Deployments were restarted by kubectl rollout restart (#285).
-        for release in ("default/jaeger", "jaeger/jaeger"):
-            with self.subTest(release=release):
-                entry = workload(release, "jaeger")
+        # Both Jaeger Deployments were restarted by kubectl rollout restart (#285), and the OpenSearch
+        # rotate and reissue procedures restart Dashboards and the OpenSearch StatefulSet (#288).
+        for release, name, kind in (("default/jaeger", "jaeger", "Deployment"),
+                                    ("jaeger/jaeger", "jaeger", "Deployment"),
+                                    ("opensearch/opensearch-dashboards", "opensearch-dashboards", "Deployment"),
+                                    ("opensearch/opensearch", "opensearch-cluster-single", "StatefulSet")):
+            with self.subTest(release=release, name=name, kind=kind):
+                entry = workload(release, name, kind)
                 self.assertEqual((entry["class"], entry["reasons"]), ("explained", ["helm-ownership", "rollout-restart"]))
-        # Another Deployment of the same release, or a pod template of another kind, is drift.
+        # Another workload of the same release, the same name with another kind, or another kind
+        # with a pod template, is drift.
         for release, name, kind in (("default/jaeger", "jaeger-hotrod", "Deployment"),
                                     ("otel-demo/otel-demo", "jaeger", "Deployment"),
-                                    ("default/jaeger", "jaeger", "StatefulSet")):
+                                    ("default/jaeger", "jaeger", "StatefulSet"),
+                                    ("opensearch/opensearch", "opensearch-cluster-other", "StatefulSet"),
+                                    ("opensearch/opensearch", "opensearch-cluster-single", "Deployment"),
+                                    ("opensearch/opensearch-dashboards", "opensearch-dashboards", "StatefulSet"),
+                                    ("opensearch/opensearch", "opensearch-cluster-single", "DaemonSet")):
             with self.subTest(release=release, name=name, kind=kind):
                 entry = workload(release, name, kind)
                 self.assertEqual((entry["class"], entry["unexplainedFields"]), ("unexplained", [path]))

@@ -34,7 +34,7 @@ upgrades, DNS changes or AI activation.
 ## Prepare before disabling the old path
 
 - Merge the tested extraction to main with its imported history intact. Verify
-  CODEOWNERS, required review/checks and DCO/Renovate coverage. Production workflows
+  required review/checks and DCO/Renovate coverage. Production workflows
   must still be manual-only.
 - Establish a fresh healthy baseline on both demos, including finite SPM calls and
   latency under current generated traffic. Existing defects are separate fixes and

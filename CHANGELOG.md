@@ -63,6 +63,15 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   ([#283](https://github.com/jaegertracing/jaeger-demo/pull/283),
   refs [#276](https://github.com/jaegertracing/jaeger-demo/issues/276)).
 
+### Removed
+
+- The `CODEOWNERS` file. GitHub no longer requests a review from the whole
+  maintainers team on every pull request. The approval that branch protection on
+  `main` requires can come from any account with write access other than the last
+  pusher, no longer only from a member of the maintainers team
+  ([#291](https://github.com/jaegertracing/jaeger-demo/pull/291),
+  refs [jaeger#10433](https://github.com/jaegertracing/jaeger/issues/10433)).
+
 ## 2026-12-10
 
 ### Changed

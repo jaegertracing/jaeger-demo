@@ -32,6 +32,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   `write-values` set values, none of which this repository uses, and embeds
   the helm-diff version already pinned
   ([#292](https://github.com/jaegertracing/jaeger-demo/pull/292)).
+- The kube-prometheus-stack chart pin moves from 94.4.2 to 94.5.0
+  ([#290](https://github.com/jaegertracing/jaeger-demo/pull/290)). The two
+  archives differ only in the chart version and the lock file's generation
+  time: templates, default values and bundled subcharts are unchanged. The
+  render changes only the chart version labels, so the next apply of
+  `default/prometheus` restarts no Pod.
 
 ## 2026-12-11
 

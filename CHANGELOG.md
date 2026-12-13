@@ -22,6 +22,17 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-13
+
+### Changed
+
+- The Helmfile engine and local checks use Helmfile 1.8.7 instead of 1.8.6,
+  with the four archive checksums refreshed from the publisher's checksum file.
+  The release fixes template inheritance, sub-helmfile contexts and
+  `write-values` set values, none of which this repository uses, and embeds
+  the helm-diff version already pinned
+  ([#292](https://github.com/jaegertracing/jaeger-demo/pull/292)).
+
 ## 2026-12-11
 
 ### Fixed

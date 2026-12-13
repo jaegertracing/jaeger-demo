@@ -73,6 +73,12 @@ Earlier hosted-demo history is in core up to the extraction cutoff below.
   with no configuration or image change that kept both Pods
   ([#283](https://github.com/jaegertracing/jaeger-demo/pull/283),
   refs [#276](https://github.com/jaegertracing/jaeger-demo/issues/276)).
+- The kube-prometheus-stack chart pin moves from 94.4.2 to 94.5.0
+  ([#290](https://github.com/jaegertracing/jaeger-demo/pull/290)). The two
+  archives differ only in the chart version and the lock file's generation
+  time: templates, default values and bundled subcharts are unchanged. The
+  render changes only the chart version labels, so the next apply of
+  `default/prometheus` restarts no Pod.
 
 ### Removed
 

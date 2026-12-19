@@ -16,7 +16,7 @@
     },
     "helmfile": {
       "repository": "helmfile/helmfile",
-      "version": "v1.8.7",
+      "version": "v1.9.0",
       "sha256": {
         "v1.8.7/darwin-amd64": "11a5be75c8be7dc0d36e41a6b4f6bd2aa97ff899459f9b74888284abf689cd97",
         "v1.8.7/darwin-arm64": "221b3a8b169514e75510f378d1658571dec4f1e3742baadbb8e3661f8f19399e",

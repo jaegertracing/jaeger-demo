@@ -164,6 +164,10 @@ def fetch(url, *, timeout=15, post=None, host=None):
 
 
 SEARCH_DEPTH = 20
+# One page of the span search: the newest spans of the service, which must cover its SEARCH_DEPTH
+# newest traces. That allows 50 spans of the service per trace, and a page that covers fewer traces
+# only narrows the evidence. Jaeger accepts up to 10000.
+SEARCH_SPANS = 1000
 SERVER_KINDS = (2, "SPAN_KIND_SERVER")
 ERROR_STATUSES = (2, "STATUS_CODE_ERROR")
 
@@ -173,27 +177,33 @@ def recent_spans(payload, service, now, since=None):
     minimum = (now - timedelta(minutes=10)).timestamp()
     if since is not None:
         minimum = max(minimum, since.timestamp())
-    latest = None
-    for line in payload.splitlines():
-        if not line.strip():
+    answer = json.loads(payload)
+    if "error" in answer:
+        raise ValueError("Jaeger span search returned an error")
+    found = []
+    for batch in answer.get("result", {}).get("spans", {}).get("resourceSpans", []):
+        attrs = batch.get("resource", {}).get("attributes", [])
+        if not any(a.get("key") == "service.name" and a.get("value", {}).get("stringValue") == service for a in attrs):
             continue
-        entry = json.loads(line)
-        if "error" in entry:
-            raise ValueError("Jaeger search returned a stream error")
-        for batch in entry.get("result", {}).get("resourceSpans", []):
-            attrs = batch.get("resource", {}).get("attributes", [])
-            if not any(a.get("key") == "service.name" and a.get("value", {}).get("stringValue") == service for a in attrs):
+        for scope in batch.get("scopeSpans", []):
+            for span in scope.get("spans", []):
+                at = int(span["startTimeUnixNano"]) / 1e9
+                if minimum <= at <= now.timestamp() and span.get("traceId"):
+                    found.append((at, span))
+    # The search returns spans, so the newest traces are the first distinct trace IDs by span start.
+    newest, latest = set(), None
+    for at, span in sorted(found, key=lambda item: item[0], reverse=True):
+        if span["traceId"] not in newest:
+            if len(newest) == SEARCH_DEPTH:
                 continue
-            for scope in batch.get("scopeSpans", []):
-                for span in scope.get("spans", []):
-                    at = int(span["startTimeUnixNano"]) / 1e9
-                    if since is not None and (span.get("kind") not in SERVER_KINDS
-                                              or (span.get("status") or {}).get("code") in ERROR_STATUSES):
-                        # Other spans of the service still arrive while its requests hang, and a
-                        # server span with an error status is a request that failed.
-                        continue
-                    if minimum <= at <= now.timestamp() and span.get("traceId"):
-                        latest = max(at, latest or 0)
+            newest.add(span["traceId"])
+        if since is not None and (span.get("kind") not in SERVER_KINDS
+                                  or (span.get("status") or {}).get("code") in ERROR_STATUSES):
+            # Other spans of the service still arrive while its requests hang, and a
+            # server span with an error status is a request that failed.
+            continue
+        latest = at
+        break
     if latest is None:
         if since is not None:
             raise TrafficPending(f"No {service} server span without an error started after the change")
@@ -297,13 +307,16 @@ def check(stack, read=fetch, *, tracking=None, since=None):
     earliest = now - timedelta(minutes=10)
     if since is not None:
         earliest = max(earliest, since)
-    # Jaeger returns the newest traces first, so the evidence comes from the service's newest
-    # SEARCH_DEPTH traces only. That is intended for a check bound to a change: a request that
+    # Jaeger returns the newest spans first, and recent_spans takes evidence from the service's
+    # newest SEARCH_DEPTH traces only. That is intended for a check bound to a change: a request that
     # succeeded just after the change and was followed by that many failed or hanging ones is
     # not evidence that the stack works now, which is how the outage of #160 developed.
-    criteria = {"query.service_name": service, "query.start_time_min": earliest.isoformat(),
-                "query.start_time_max": now.isoformat(), "query.search_depth": str(SEARCH_DEPTH)}
-    latest = recent_spans(read(base + "/api/v3/traces?" + urllib.parse.urlencode(criteria)), service, now, since)
+    # The search for whole traces, GET /api/v3/traces, answers 501 since jaegertracing/jaeger#10618.
+    criteria = {"query.filter": json.dumps({"op": "eq", "args": [
+                    {"field": {"name": "service", "level": "resource"}}, {"scalar": {"value": service}}]}),
+                "query.startTimeMin": earliest.isoformat(), "query.startTimeMax": now.isoformat(),
+                "query.pagination.pageSize": str(SEARCH_SPANS)}
+    latest = recent_spans(read(base + "/api/v3/spans?" + urllib.parse.urlencode(criteria)), service, now, since)
     rate = ROUTINE_RATE_SECONDS if since is None else FRESH_RATE_SECONDS
     opts = {"service": service, "spanKind": "server", "lookback": "600000", "step": str(STEP_SECONDS * 1000),
             "ratePer": str(rate * 1000)}

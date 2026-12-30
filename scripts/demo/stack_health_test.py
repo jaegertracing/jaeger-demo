@@ -23,16 +23,25 @@ def metric(at, value):
 SERVER, CLIENT = 2, 3
 
 
-def trace(service, at, kind=None, *more):
+def trace(service, at, kind=None, *more, trace_id="e1" * 16):
     """One trace of the service: a span at each (time, kind) or (time, kind, status code), as
-    Jaeger's /api/v3/traces returns it. A span without an error has an empty status there."""
-    spans = [{"traceId": "e1" * 16, "startTimeUnixNano": str(int(start.timestamp() * 1e9)),
+    Jaeger's /api/v3/spans returns it. A span without an error has an empty status there."""
+    spans = [{"traceId": trace_id, "startTimeUnixNano": str(int(start.timestamp() * 1e9)),
               **({} if span_kind is None else {"kind": span_kind}),
               "status": {"code": code[0], "message": "failed to charge card"} if code else {}}
              for start, span_kind, *code in ((at, kind), *more)]
     batch = {"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]},
              "scopeSpans": [{"spans": spans}]}
-    return json.dumps({"result": {"resourceSpans": [batch]}}).encode()
+    return json.dumps({"result": {"spans": {"resourceSpans": [batch]}}}).encode()
+
+
+def merged(answers):
+    """One answer of the span search that holds the spans of all the given ones."""
+    batches = [batch for body in answers for batch in json.loads(body)["result"]["spans"]["resourceSpans"]]
+    return json.dumps({"result": {"spans": {"resourceSpans": batches}}}).encode()
+
+
+NO_SPANS = b'{"result":{"spans":{}}}'
 
 
 DISPATCHED = b'{"Driver":"T727756C","ETA":120000000000}'
@@ -108,7 +117,7 @@ def public_stack(stack, spans, metrics, functional=DISPATCHED):
             return b'{"status":{"overall":{"state":"green"}}}'
         if parts.path.endswith("/api/v3/services"):
             return json.dumps({"services": [service]}).encode()
-        if parts.path.endswith("/api/v3/traces"):
+        if parts.path.endswith("/api/v3/spans"):
             return trace(service, *spans[0], *spans[1:])
         if "/api/metrics/" in parts.path:
             return metrics(parts.path.rsplit("/", 1)[1], parse_qs(parts.query))
@@ -154,7 +163,7 @@ class StackHealthTests(unittest.TestCase):
         at = now - timedelta(seconds=25)
         self.assertAlmostEqual(stack_health.recent_spans(trace("checkout", at), "checkout", now), 25)
         for body in [trace("frontend", at), trace("checkout", now - timedelta(minutes=20)),
-                     trace("checkout", now + timedelta(minutes=1)), b'{"error":"failed"}', b'']:
+                     trace("checkout", now + timedelta(minutes=1)), b'{"error":"failed"}', NO_SPANS, b'']:
             with self.subTest(body=body), self.assertRaises(ValueError):
                 stack_health.recent_spans(body, "checkout", now)
 
@@ -162,7 +171,7 @@ class StackHealthTests(unittest.TestCase):
         now = datetime.now(timezone.utc)
         sample = now - timedelta(seconds=100)
         with self.assertRaises(stack_health.TrafficPending):
-            stack_health.recent_spans(b"", "frontend", now)
+            stack_health.recent_spans(NO_SPANS, "frontend", now)
         with self.assertRaises(stack_health.TrafficPending):
             stack_health.check_metrics(metric(sample, 0), {}, now)
         for fn, args in (
@@ -232,7 +241,15 @@ class StackHealthTests(unittest.TestCase):
                     return b'{"status":{"overall":{"state":"green"}}}'
                 if path.endswith("/api/v3/services"):
                     return json.dumps({"services": [service]}).encode()
-                if path.endswith("/api/v3/traces"):
+                if path.endswith("/api/v3/spans"):
+                    query = {name: value for name, (value,) in parse_qs(urlsplit(url).query).items()}
+                    # Jaeger ignores a parameter it does not know, so the names are pinned here.
+                    self.assertEqual({"query.filter", "query.startTimeMin", "query.startTimeMax",
+                                      "query.pagination.pageSize"}, set(query))
+                    self.assertEqual({"op": "eq", "args": [{"field": {"name": "service", "level": "resource"}},
+                                                           {"scalar": {"value": service}}]},
+                                     json.loads(query["query.filter"]))
+                    self.assertEqual(str(stack_health.SEARCH_SPANS), query["query.pagination.pageSize"])
                     return trace(service, now - timedelta(seconds=20))
                 if "/api/metrics/" in path:
                     return json.dumps(metric(now - timedelta(minutes=2), 1)).encode()
@@ -633,15 +650,13 @@ class StackHealthTests(unittest.TestCase):
 
     def test_evidence_after_a_change_comes_from_the_newest_traces_only(self):
         # Issue #160 developed this way: orders completed for some minutes after the change, then
-        # every later one hung. Jaeger returns the newest traces first, and the search depth is
-        # kept, so an early success behind that many newer hanging orders does not pass.
+        # every later one hung. Only the service's newest SEARCH_DEPTH traces are evidence, so an early success behind that many newer hanging orders does not pass.
         now = datetime.now(timezone.utc)
         minute = now.replace(second=0, microsecond=0)
         since = minute - timedelta(minutes=8)
         base, service = stack_health.STACKS["otel"]
         early = [(since + timedelta(seconds=10), SERVER)]
         hanging = [(now - timedelta(seconds=10 * n), CLIENT) for n in range(1, stack_health.SEARCH_DEPTH + 1)]
-        depths = []
 
         def metrics(name, query):
             return json.dumps(metric(minute - timedelta(minutes=1), 0.02 if name == "calls" else 12.5)).encode()
@@ -651,18 +666,15 @@ class StackHealthTests(unittest.TestCase):
 
             def read(url, post=None, host=None):
                 parts = urlsplit(url)
-                if not parts.path.endswith("/api/v3/traces"):
+                if not parts.path.endswith("/api/v3/spans"):
                     return inner(url, post, host)
-                depth = int(parse_qs(parts.query)["query.search_depth"][0])
-                depths.append(depth)
-                # One trace per order, the newest first, cut at the requested depth.
-                kept = sorted(orders, key=lambda order: order[0], reverse=True)[:depth]
-                return b"\n".join(trace(service, *order) for order in kept)
+                # One trace per order, each with a second span, in an order that proves nothing.
+                return merged(trace(service, *order, (order[0] + timedelta(seconds=1), CLIENT), trace_id=f"{n:032x}")
+                              for n, order in enumerate(orders, 1))
             return read
 
         with self.assertRaisesRegex(stack_health.TrafficPending, "checkout server span without an error"):
             stack_health.check("otel", newest_first(early + hanging), since=since)
-        self.assertEqual([stack_health.SEARCH_DEPTH], depths)
         # With one hanging order fewer, the early success is among the newest traces and counts.
         self.assertEqual(stack_health.check("otel", newest_first(early + hanging[1:]), since=since)["evidenceSinceUTC"],
                          since.isoformat())

@@ -22,6 +22,16 @@ Jaeger and HotROD product changes are recorded in the
 [core changelog](https://github.com/jaegertracing/jaeger/blob/main/CHANGELOG.md).
 Earlier hosted-demo history is in core up to the extraction cutoff below.
 
+## 2026-12-30
+
+### Fixed
+
+- The public health check reads recent spans from Jaeger's span search,
+  `GET /api/v3/spans`, instead of the search for whole traces, which current
+  Jaeger refuses with 501
+  ([jaeger#10618](https://github.com/jaegertracing/jaeger/pull/10618)). The
+  evidence rules and the number of requests per check are unchanged.
+
 ## 2026-12-13
 
 ### Changed
